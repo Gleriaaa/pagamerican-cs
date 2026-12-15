@@ -22,6 +22,22 @@ Se a order já tiver um pedido na planilha, o site **não grava** e mostra os pe
 - O agente confere. Se for outro reembolso (por exemplo, outra compra do mesmo pedido), ele clica em **Enviar mesmo assim**.
 - A linha nova entra com **⚠** na coluna Solicitações anteriores, e o e-mail também mostra o aviso.
 
+## Cliente cobrou: prazo expirou
+
+Quando o cliente voltar dizendo que o prazo do reembolso já passou, o agente usa o cartão **Cliente cobrou: prazo expirou**, na mesma aba. Ele informa a order e, se quiser, o ticket e uma observação.
+
+- **Se a order tem pedido Pendente:**
+  - as colunas **Cliente cobrou** (quantas vezes) e **Última cobrança** (quando, agente e ticket) ficam vermelhas;
+  - o Gabriel e o Victor recebem o e-mail **"URGENTE: cliente cobrando reembolso – Order …"**.
+- **Se o pedido já está Feito ou Recusado:** ninguém é avisado. O site mostra ao agente a data e o status, para ele responder ao cliente.
+- **Se a order não tem pedido:** ninguém é avisado. O site pede para o agente registrar o pedido primeiro.
+
+No lembrete diário, os pedidos que o cliente já cobrou aparecem primeiro e marcados, mesmo que tenham entrado no mesmo dia.
+
+Quem já tinha ligado a planilha antes dessa função precisa fazer duas coisas:
+1. Colar o script novo e rodar **configurar** de novo. Ele acrescenta as 2 colunas no fim, sem mexer nas linhas que já existem.
+2. Publicar a nova versão em **Implantar → Gerenciar implantações → lápis → Versão: Nova versão → Implantar**. A URL continua a mesma.
+
 ## Avisos por e-mail
 
 Os avisos vão para **o dono e todos os editores da planilha**. Para incluir alguém, compartilhe como Editor. Para tirar, remova o acesso. Os e-mails nunca trazem o e-mail do cliente: ele fica só na planilha.

@@ -937,6 +937,20 @@ textarea{resize:vertical;font-family:inherit}
       <button class="comp-btn ghost" onclick="rmCopyText()">Copiar resumo (plano B)</button>
     </div>
     <div class="end-foot">Nada fica salvo neste site: os dados vão direto para a planilha, que só o Gabriel e o Victor acessam.</div>
+
+    <div class="end-card rs-trk">
+      <div class="end-card-head"><b>CLIENTE COBROU: PRAZO EXPIROU</b><span class="end-proto">alerta urgente</span></div>
+      <div style="padding:14px 18px;border-bottom:1px solid var(--line)">
+        <div class="end-foot" style="margin:0 0 10px">Use quando o cliente voltar dizendo que o prazo do reembolso já passou. O Gabriel e o Victor recebem um alerta e a linha fica vermelha na planilha. Usa o nome do campo <b>Agente</b> ao lado.</div>
+        <div style="display:grid;grid-template-columns:1fr 150px;gap:8px">
+          <input type="text" id="rm-cob-order" inputmode="numeric" placeholder="Order number, ex: 183156" onkeydown="if(event.key==='Enter')rmCobrar()">
+          <input type="text" id="rm-cob-ticket" placeholder="Ticket (opcional)">
+        </div>
+        <textarea id="rm-cob-note" rows="2" placeholder="Observação (opcional), ex: cliente diz que vai abrir disputa no banco" style="margin-top:8px;width:100%"></textarea>
+        <button class="comp-btn primary" id="rm-cob-btn" onclick="rmCobrar()" style="margin-top:8px;width:100%">Avisar Gabriel e Victor</button>
+      </div>
+      <div class="rs-trk-out" id="rm-cob-out"></div>
+    </div>
   </div>
 
 </div>
@@ -2315,6 +2329,35 @@ async function rmSend(confirmarRepetido){
     console.error(e);
     rmShowResult("err",`Não foi possível enviar (${endEsc(e.name==="AbortError"?"tempo esgotado":e.message)}). Seus dados continuam no formulário: tente de novo ou use <b>Copiar resumo</b>.`);
   }finally{clearTimeout(timer);rmSending=false;btn.disabled=!RM_API_URL;btn.textContent="Enviar para a planilha";}
+}
+
+/* ---------- cliente cobrou: prazo expirou ---------- */
+let rmCobSending=false;
+async function rmCobrar(){
+  if(rmCobSending)return;
+  const out=$m("cob-out"),btn=$m("cob-btn");
+  const msg=(kind,html)=>{out.innerHTML=`<div class="end-result show ${kind}">${html}</div>`;};
+  const order=rmV("cob-order").replace(/[^\w-]/g,""),agente=rmV("agent");
+  if(!order){compToast("Informe o order number.");return;}
+  if(!agente){document.getElementById("rmf-agent").classList.add("invalid");compToast("Preencha o campo Agente.");return;}
+  if(!RM_API_URL){msg("err","A planilha de reembolsos manuais ainda não foi conectada a este site. Avise o Gabriel ou o Victor no Slack.");return;}
+  rmCobSending=true;btn.disabled=true;btn.textContent="Avisando…";
+  const ctrl=new AbortController(),timer=setTimeout(()=>ctrl.abort(),30000);
+  try{
+    const res=await fetch(RM_API_URL,{method:"POST",body:JSON.stringify({chave:RM_API_KEY,acao:"cobranca",orderNumber:order,agente,ticket:rmV("cob-ticket"),observacoes:rmV("cob-note")}),signal:ctrl.signal});
+    const j=await res.json();
+    if(j.naoEncontrado){msg("alert",`A order <b>${endEsc(order)}</b> não tem pedido de reembolso manual. Ninguém foi avisado. Se o reembolso foi prometido, registre o pedido no formulário ao lado.`);return;}
+    if(!j.ok)throw new Error(j.erro||"Erro desconhecido");
+    const item=r=>`<li>Pedido em ${endEsc(r.recebido)} · US$ ${endEsc(r.valor)} · <b>${endEsc(r.status||"Pendente")}</b>${r.feitoEm?` em ${endEsc(r.feitoEm)}`:""}${r.cobrancas?` · cliente cobrou ${r.cobrancas}x`:""}</li>`;
+    let html="";
+    if(j.pendentes.length)html+=`<b>✓ Alerta enviado</b> ao Gabriel e ao Victor${j.avisados===0?" — ⚠ mas ninguém recebeu o e-mail: avise no Slack":""}. Pendente:<ul style="margin:6px 0 6px 18px">${j.pendentes.map(item).join("")}</ul>Responda ao cliente que o caso foi escalado com prioridade.`;
+    if(j.resolvidos.length)html+=`${html?"<br>":""}<b>Já resolvido</b> (sem alerta):<ul style="margin:6px 0 6px 18px">${j.resolvidos.map(item).join("")}</ul>${j.pendentes.length?"":"Se o status é Feito, informe ao cliente a data do reembolso e o prazo do banco (5 a 15 dias úteis)."}`;
+    msg(j.pendentes.length?"ok":"alert",html);
+    ["cob-order","cob-ticket","cob-note"].forEach(k=>{$m(k).value=""});
+  }catch(e){
+    console.error(e);
+    msg("err",`Não foi possível avisar (${endEsc(e.name==="AbortError"?"tempo esgotado":e.message)}). Tente de novo ou avise o Gabriel e o Victor no Slack.`);
+  }finally{clearTimeout(timer);rmCobSending=false;btn.disabled=false;btn.textContent="Avisar Gabriel e Victor";}
 }
 
 function rmClear(keepResult){
