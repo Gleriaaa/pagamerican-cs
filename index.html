@@ -913,6 +913,11 @@ textarea{resize:vertical;font-family:inherit}
       </div>
     </div>
     <datalist id="rm-procs"><option value="Worldpay"><option value="NMI/IPG"></datalist>
+    <div class="field-block req" id="rmf-prazo">
+      <label for="rm-prazo">Prazo informado ao cliente <span class="hint">(dias úteis, contados da data solicitada)</span></label>
+      <input type="number" id="rm-prazo" min="1" max="60" step="1" oninput="rmRender()">
+      <div class="req-note">Informe de 1 a 60 dias úteis.</div>
+    </div>
 
     <div class="field-block">
       <label for="rm-note">Observações <span class="hint">(opcional)</span></label>
@@ -939,9 +944,18 @@ textarea{resize:vertical;font-family:inherit}
     <div class="end-foot">Nada fica salvo neste site: os dados vão direto para a planilha, que só o Gabriel e o Victor acessam.</div>
 
     <div class="end-card rs-trk">
+      <div class="end-card-head"><b>CONSULTAR REEMBOLSO</b><span class="end-proto">status e prazo</span></div>
+      <div class="rs-trk-form">
+        <input type="text" id="rm-cons-order" inputmode="numeric" placeholder="Order number, ex: 183156" onkeydown="if(event.key==='Enter')rmConsultar()">
+        <button class="comp-btn primary" id="rm-cons-btn" onclick="rmConsultar()">Consultar</button>
+      </div>
+      <div class="rs-trk-out" id="rm-cons-out"><div class="end-foot">Mostra se o reembolso da order já foi feito, se ainda está dentro do prazo informado ao cliente ou se o prazo já passou.</div></div>
+    </div>
+
+    <div class="end-card rs-trk">
       <div class="end-card-head"><b>CLIENTE COBROU: PRAZO EXPIROU</b><span class="end-proto">alerta urgente</span></div>
       <div style="padding:14px 18px;border-bottom:1px solid var(--line)">
-        <div class="end-foot" style="margin:0 0 10px">Use quando o cliente voltar dizendo que o prazo do reembolso já passou. O Gabriel e o Victor recebem um alerta e a linha fica vermelha na planilha. Usa o nome do campo <b>Agente</b> ao lado.</div>
+        <div class="end-foot" style="margin:0 0 10px">Use quando o cliente voltar dizendo que o prazo do reembolso já passou. Se o prazo expirou mesmo, o Gabriel e o Victor recebem um alerta e a linha fica vermelha na planilha. Se ainda está dentro do prazo, o site mostra a data antes de avisar. Usa o nome do campo <b>Agente</b> ao lado.</div>
         <div style="display:grid;grid-template-columns:1fr 150px;gap:8px">
           <input type="text" id="rm-cob-order" inputmode="numeric" placeholder="Order number, ex: 183156" onkeydown="if(event.key==='Enter')rmCobrar()">
           <input type="text" id="rm-cob-ticket" placeholder="Ticket (opcional)">
@@ -2255,6 +2269,7 @@ function rsRememberAgent(){try{localStorage.setItem("end_agent",rsV("agent"))}ca
    que só o Gabriel e o Victor acessam. Reaproveita endEsc, endCopy e compToast. */
 const RM_API_URL="https://script.google.com/macros/s/AKfycbwuwGIc7hzP4tEHTDiNzqHiBKllvAzdyAqyB1d6N7pssJ23j2fXHu7RszAh8_GpKFpq/exec";  /* URL /exec do Web App de apps-script/reembolso-manual.gs (ver README-reembolso-manual.md) */
 const RM_API_KEY="pa-rm-Dpo7cHcatm5IvGx7zsI5";  /* mesma chave de CHAVE em reembolso-manual.gs */
+const RM_PRAZO_PADRAO=5;  /* dias úteis que já vêm preenchidos no campo Prazo (o agente pode mudar) */
 
 let RM_PROTO="",rmSending=false;
 const $m=id=>document.getElementById("rm-"+id);
@@ -2275,6 +2290,14 @@ const rmValorTxt=()=>{const n=rmValorNum();return n>0?n.toFixed(2):"";};
 /* yyyy-mm-dd → dd/mm/yyyy */
 const rmDataTxt=()=>{const m=rmV("data").match(/^(\d{4})-(\d{2})-(\d{2})$/);return m?`${m[3]}/${m[2]}/${m[1]}`:"";};
 function rmToday(){const d=new Date(),p=n=>String(n).padStart(2,"0");return`${d.getFullYear()}-${p(d.getMonth()+1)}-${p(d.getDate())}`;}
+const rmPrazo=()=>{const n=parseInt(rmV("prazo"),10);return n>=1&&n<=60?n:0;};
+/* data solicitada + N dias úteis (segunda a sexta), igual ao script */
+function rmPrazoAte(){
+  const m=rmV("data").match(/^(\d{4})-(\d{2})-(\d{2})$/),n=rmPrazo();if(!m||!n)return"";
+  const d=new Date(+m[1],+m[2]-1,+m[3]);let f=n;
+  while(f>0){d.setDate(d.getDate()+1);const w=d.getDay();if(w!==0&&w!==6)f--;}
+  const p=x=>String(x).padStart(2,"0");return`${p(d.getDate())}/${p(d.getMonth()+1)}/${d.getFullYear()}`;
+}
 
 function rmChecks(){
   const bad={};
@@ -2282,6 +2305,7 @@ function rmChecks(){
   if(!(rmValorNum()>0))bad.valor=1;
   if(!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(rmV("email")))bad.email=1;
   if(!rmDataTxt())bad.data=1;
+  if(!rmPrazo())bad.prazo=1;
   return bad;
 }
 function rmValidate(){
@@ -2293,18 +2317,18 @@ function rmValidate(){
 }
 function rmData(){
   return{protocolo:RM_PROTO,agente:rmV("agent"),orderNumber:rmV("order").replace(/[^\w-]/g,""),valor:rmValorTxt(),
-    email:rmV("email"),processador:rmV("proc"),dataSolicitada:rmDataTxt(),observacoes:rmV("note")};
+    email:rmV("email"),processador:rmV("proc"),dataSolicitada:rmDataTxt(),prazoDias:rmPrazo()||"",observacoes:rmV("note")};
 }
 function rmRender(){
   const d=rmData();
   $m("proto").textContent=RM_PROTO;
-  const rows=[["Order number",d.orderNumber],["Valor do refund",d.valor&&"US$ "+d.valor],["E-mail do cliente",d.email],["Processador",d.processador],["Data solicitada",d.dataSolicitada],["Agente",d.agente],["Observações",d.observacoes]];
+  const rows=[["Order number",d.orderNumber],["Valor do refund",d.valor&&"US$ "+d.valor],["E-mail do cliente",d.email],["Processador",d.processador],["Data solicitada",d.dataSolicitada],["Prazo informado",d.prazoDias&&`${d.prazoDias} dias úteis, até ${rmPrazoAte()}`],["Agente",d.agente],["Observações",d.observacoes]];
   $m("preview").innerHTML=rows.map(([k,v])=>`<div class="end-row"><div class="k">${k}</div><div class="v${v?"":" empty"}">${v?endEsc(v):"—"}</div></div>`).join("");
 }
 function rmCopyText(){
   if(!rmValidate())return;
   const d=rmData();
-  endCopy(`REEMBOLSO MANUAL\nPROTOCOLO: ${d.protocolo}\nOrder Number: ${d.orderNumber}\nValor do refund: US$ ${d.valor}\nCustomer email: ${d.email}\nProcessador: ${d.processador}\nData solicitada: ${d.dataSolicitada}\nAgente: ${d.agente}`+(d.observacoes?`\nOBS: ${d.observacoes}`:""),"Resumo copiado ✓");
+  endCopy(`REEMBOLSO MANUAL\nPROTOCOLO: ${d.protocolo}\nOrder Number: ${d.orderNumber}\nValor do refund: US$ ${d.valor}\nCustomer email: ${d.email}\nProcessador: ${d.processador}\nData solicitada: ${d.dataSolicitada}\nPrazo informado: ${d.prazoDias} dias úteis, até ${rmPrazoAte()}\nAgente: ${d.agente}`+(d.observacoes?`\nOBS: ${d.observacoes}`:""),"Resumo copiado ✓");
 }
 
 function rmShowResult(kind,html){const r=$m("result");r.className="end-result show "+kind;r.innerHTML=html;}
@@ -2333,7 +2357,7 @@ async function rmSend(confirmarRepetido){
 
 /* ---------- cliente cobrou: prazo expirou ---------- */
 let rmCobSending=false;
-async function rmCobrar(){
+async function rmCobrar(forcar){
   if(rmCobSending)return;
   const out=$m("cob-out"),btn=$m("cob-btn");
   const msg=(kind,html)=>{out.innerHTML=`<div class="end-result show ${kind}">${html}</div>`;};
@@ -2344,14 +2368,19 @@ async function rmCobrar(){
   rmCobSending=true;btn.disabled=true;btn.textContent="Avisando…";
   const ctrl=new AbortController(),timer=setTimeout(()=>ctrl.abort(),30000);
   try{
-    const res=await fetch(RM_API_URL,{method:"POST",body:JSON.stringify({chave:RM_API_KEY,acao:"cobranca",orderNumber:order,agente,ticket:rmV("cob-ticket"),observacoes:rmV("cob-note")}),signal:ctrl.signal});
+    const res=await fetch(RM_API_URL,{method:"POST",body:JSON.stringify({chave:RM_API_KEY,acao:"cobranca",orderNumber:order,agente,ticket:rmV("cob-ticket"),observacoes:rmV("cob-note"),forcar:!!forcar}),signal:ctrl.signal});
     const j=await res.json();
     if(j.naoEncontrado){msg("alert",`A order <b>${endEsc(order)}</b> não tem pedido de reembolso manual. Ninguém foi avisado. Se o reembolso foi prometido, registre o pedido no formulário ao lado.`);return;}
     if(!j.ok)throw new Error(j.erro||"Erro desconhecido");
-    const item=r=>`<li>Pedido em ${endEsc(r.recebido)} · US$ ${endEsc(r.valor)} · <b>${endEsc(r.status||"Pendente")}</b>${r.feitoEm?` em ${endEsc(r.feitoEm)}`:""}${r.cobrancas?` · cliente cobrou ${r.cobrancas}x`:""}</li>`;
+    const item=r=>`<li>Pedido em ${endEsc(r.recebido)} · US$ ${endEsc(r.valor)} · <b>${endEsc(r.status||"Pendente")}</b>${r.feitoEm?` em ${endEsc(r.feitoEm)}`:""}${r.situacaoTexto&&!/^Reembolso feito|^Recusado/.test(r.situacaoTexto)?` · ${endEsc(r.situacaoTexto)}`:""}${r.cobrancas?` · cliente cobrou ${r.cobrancas}x`:""}</li>`;
     let html="";
+    if((j.dentroDoPrazo||[]).length&&!j.pendentes.length){
+      msg("alert",`<b>Ainda dentro do prazo.</b> Ninguém foi avisado:<ul style="margin:6px 0 6px 18px">${j.dentroDoPrazo.map(item).join("")}</ul>Informe ao cliente a data do prazo. Se ele tiver recebido um prazo menor, ou o caso for urgente, avise mesmo assim.<div class="comp-actions" style="margin-top:8px"><button class="comp-btn primary" onclick="rmCobrar(true)">Avisar mesmo assim</button></div>`);
+      return;
+    }
     if(j.pendentes.length)html+=`<b>✓ Alerta enviado</b> ao Gabriel e ao Victor${j.avisados===0?" — ⚠ mas ninguém recebeu o e-mail: avise no Slack":""}. Pendente:<ul style="margin:6px 0 6px 18px">${j.pendentes.map(item).join("")}</ul>Responda ao cliente que o caso foi escalado com prioridade.`;
     if(j.resolvidos.length)html+=`${html?"<br>":""}<b>Já resolvido</b> (sem alerta):<ul style="margin:6px 0 6px 18px">${j.resolvidos.map(item).join("")}</ul>${j.pendentes.length?"":"Se o status é Feito, informe ao cliente a data do reembolso e o prazo do banco (5 a 15 dias úteis)."}`;
+    if((j.dentroDoPrazo||[]).length)html+=`<br><b>Dentro do prazo</b> (sem alerta):<ul style="margin:6px 0 6px 18px">${j.dentroDoPrazo.map(item).join("")}</ul>`;
     msg(j.pendentes.length?"ok":"alert",html);
     ["cob-order","cob-ticket","cob-note"].forEach(k=>{$m(k).value=""});
   }catch(e){
@@ -2360,9 +2389,37 @@ async function rmCobrar(){
   }finally{clearTimeout(timer);rmCobSending=false;btn.disabled=false;btn.textContent="Avisar Gabriel e Victor";}
 }
 
+/* ---------- consulta: status e prazo ---------- */
+async function rmConsultar(){
+  const out=$m("cons-out"),btn=$m("cons-btn");
+  const msg=(kind,html)=>{out.innerHTML=`<div class="end-result show ${kind}">${html}</div>`;};
+  const order=rmV("cons-order").replace(/[^\w-]/g,"");
+  if(!order){compToast("Informe o order number.");return;}
+  if(!RM_API_URL){msg("err","A planilha de reembolsos manuais ainda não foi conectada a este site.");return;}
+  btn.disabled=true;btn.textContent="Buscando…";
+  const ctrl=new AbortController(),timer=setTimeout(()=>ctrl.abort(),30000);
+  try{
+    const res=await fetch(`${RM_API_URL}?chave=${encodeURIComponent(RM_API_KEY)}&order=${encodeURIComponent(order)}`,{signal:ctrl.signal});
+    const j=await res.json();
+    if(!j.ok)throw new Error(j.erro||"Erro desconhecido");
+    if(!(j.pedidos||[]).length){msg("alert",`A order <b>${endEsc(order)}</b> não tem pedido de reembolso manual.`);return;}
+    const cls={feito:"ok",recusado:"bad",dentro:"wait",expirado:"bad",semprazo:"wait"};
+    out.innerHTML=j.pedidos.map(r=>{
+      const rows=[["Situação",`<span class="rs-badge ${cls[r.situacao]||""}">${endEsc(r.situacaoTexto)}</span>`],
+        ["Valor",r.valor?"US$ "+endEsc(r.valor):""],["Data solicitada",endEsc(r.dataSolicitada)],
+        ["Prazo",r.prazoAte?`${endEsc(r.prazoDias)} dias úteis, até ${endEsc(r.prazoAte)}`:""],
+        ["Feito em",endEsc(r.feitoEm)],["Cliente cobrou",r.cobrancas?r.cobrancas+"x":""],["Pedido por",endEsc(r.agente)]];
+      return`<div class="rs-trk-item">${rows.filter(([k,v])=>v||k==="Situação").map(([k,v])=>`<div class="end-row"><div class="k">${k}</div><div class="v">${v}</div></div>`).join("")}</div>`;
+    }).join("");
+  }catch(e){
+    console.error(e);
+    msg("err",`Não foi possível consultar (${endEsc(e.name==="AbortError"?"tempo esgotado":e.message)}).`);
+  }finally{clearTimeout(timer);btn.disabled=false;btn.textContent="Consultar";}
+}
+
 function rmClear(keepResult){
   ["order","valor","email","proc","note"].forEach(k=>{$m(k).value=""});
-  $m("data").value=rmToday();
+  $m("data").value=rmToday();$m("prazo").value=RM_PRAZO_PADRAO;
   document.querySelectorAll("#view-reembolso .field-block.invalid").forEach(el=>el.classList.remove("invalid"));
   if(!keepResult)$m("result").className="end-result";
   rmGenProto();rmRender();
@@ -2370,7 +2427,7 @@ function rmClear(keepResult){
 function rmRememberAgent(){try{localStorage.setItem("end_agent",rmV("agent"))}catch(e){}}
 (function rmInit(){
   try{const a=localStorage.getItem("end_agent");if(a)$m("agent").value=a;}catch(e){}
-  $m("data").value=rmToday();
+  $m("data").value=rmToday();$m("prazo").value=RM_PRAZO_PADRAO;
   rmGenProto();rmRender();
   $m("conn").classList.toggle("on",!!RM_API_URL);
   $m("conn-txt").textContent=RM_API_URL?"Conectado à planilha de reembolsos manuais":"Planilha ainda não conectada — use Copiar resumo";

@@ -11,8 +11,9 @@ Enquanto a processadora estiver com problema, os agentes **não fazem o refund n
    - e-mail do cliente;
    - processador;
    - data solicitada;
+   - prazo informado ao cliente, em dias úteis (vem com 5; o padrão fica em `RM_PRAZO_PADRAO` no `index.html`);
    - observações, se precisar.
-3. O pedido entra na planilha **Reembolsos manuais — PagAmerican (interno)** com o Status **Pendente**. Quem tem acesso recebe um e-mail na hora.
+3. O pedido entra na planilha **Reembolsos manuais — PagAmerican (interno)** com o Status **Pendente** e a data **Prazo até**: a data solicitada mais os dias úteis informados (segunda a sexta; feriados não contam). O **dono da planilha** recebe um e-mail na hora.
 4. O Gabriel ou o Victor faz o refund e muda o Status para **Feito**, ou para **Recusado** com o motivo em Observações. As colunas **Feito por** e **Feito em** se preenchem sozinhas.
 
 ## Pedido repetido
@@ -22,28 +23,40 @@ Se a order já tiver um pedido na planilha, o site **não grava** e mostra os pe
 - O agente confere. Se for outro reembolso (por exemplo, outra compra do mesmo pedido), ele clica em **Enviar mesmo assim**.
 - A linha nova entra com **⚠** na coluna Solicitações anteriores, e o e-mail também mostra o aviso.
 
+## Consultar reembolso
+
+No cartão **Consultar reembolso**, qualquer agente digita a order e vê, para cada pedido: a situação (**Reembolso feito**, **Dentro do prazo: vence em …** ou **Prazo expirado em …**), o valor, a data solicitada, o prazo, quando foi feito e quantas vezes o cliente cobrou. O e-mail do cliente nunca aparece.
+
 ## Cliente cobrou: prazo expirou
 
 Quando o cliente voltar dizendo que o prazo do reembolso já passou, o agente usa o cartão **Cliente cobrou: prazo expirou**, na mesma aba. Ele informa a order e, se quiser, o ticket e uma observação.
 
-- **Se a order tem pedido Pendente:**
+- **Se o pedido está Pendente e o prazo já passou:**
   - as colunas **Cliente cobrou** (quantas vezes) e **Última cobrança** (quando, agente e ticket) ficam vermelhas;
-  - o Gabriel e o Victor recebem o e-mail **"URGENTE: cliente cobrando reembolso – Order …"**.
+  - o dono e os editores da planilha recebem o e-mail **"URGENTE: cliente cobrando reembolso – Order …"**.
+- **Se o pedido está Pendente, mas ainda dentro do prazo:** ninguém é avisado. O site mostra a data do prazo para o agente informar ao cliente e oferece **Avisar mesmo assim**, para quando o cliente recebeu um prazo menor ou o caso é urgente.
 - **Se o pedido já está Feito ou Recusado:** ninguém é avisado. O site mostra ao agente a data e o status, para ele responder ao cliente.
 - **Se a order não tem pedido:** ninguém é avisado. O site pede para o agente registrar o pedido primeiro.
 
 No lembrete diário, os pedidos que o cliente já cobrou aparecem primeiro e marcados, mesmo que tenham entrado no mesmo dia.
 
-Quem já tinha ligado a planilha antes dessa função precisa fazer duas coisas:
-1. Colar o script novo e rodar **configurar** de novo. Ele acrescenta as 2 colunas no fim, sem mexer nas linhas que já existem.
+Quem já tinha ligado a planilha antes dessas funções precisa fazer duas coisas:
+1. Colar o script novo e rodar **configurar** de novo. Ele acrescenta no fim as colunas que faltam (Prazo, Prazo até, Cliente cobrou, Última cobrança), sem mexer nas linhas que já existem.
 2. Publicar a nova versão em **Implantar → Gerenciar implantações → lápis → Versão: Nova versão → Implantar**. A URL continua a mesma.
 
 ## Avisos por e-mail
 
-Os avisos vão para **o dono e todos os editores da planilha**. Para incluir alguém, compartilhe como Editor. Para tirar, remova o acesso. Os e-mails nunca trazem o e-mail do cliente: ele fica só na planilha.
+Os e-mails nunca trazem o e-mail do cliente: ele fica só na planilha.
 
-- **Na hora:** "Reembolso manual para fazer – Order ... (US$ ...)", com o link direto para a linha.
-- **Todo dia às 9h (horário de Brasília):** um lembrete com os pedidos **Pendentes há 1 dia ou mais**, com o total em dólar. Se não houver pendentes, não chega nada. Para mudar a hora ou o prazo, ajuste `LEMBRETE_HORA` e `LEMBRETE_DIAS_MIN` e rode `configurar` de novo.
+| Aviso | Quem recebe |
+| --- | --- |
+| Pedido novo: "Reembolso manual para fazer – Order … (US$ …)" | Só o dono da planilha (+ `AVISO_COPIA`) |
+| Lembrete diário dos pendentes | Só o dono da planilha (+ `AVISO_COPIA`) |
+| "URGENTE: cliente cobrando reembolso" | O dono e todos os editores da planilha |
+
+Para alguém receber só o alerta de prazo expirado, compartilhe a planilha com essa pessoa como Editor.
+
+- **Lembrete, todo dia às 9h (horário de Brasília):** um lembrete com os pedidos **Pendentes há 1 dia ou mais**, com o total em dólar. Se não houver pendentes, não chega nada. Para mudar a hora ou o prazo, ajuste `LEMBRETE_HORA` e `LEMBRETE_DIAS_MIN` e rode `configurar` de novo.
 
 ## Como ligar (uma vez)
 
