@@ -5,8 +5,8 @@
    fazem o refund no backoffice: eles enviam a solicitação pelo
    CS Tools (aba "Reembolso manual") e ela cai nesta planilha.
    - POST {chave, acao:"adicionar", ...} → grava a linha com
-        "Pendente", calcula o prazo (dias úteis a partir da Data
-        solicitada) e avisa por e-mail só o dono da planilha.
+        "Pendente", calcula o prazo (14 a 20 dias corridos a partir da
+        Data solicitada) e avisa por e-mail só o dono da planilha.
         Se a order já tiver solicitação, NÃO grava e devolve as
         anteriores; o site só grava se o agente confirmar.
    - POST {chave, acao:"cobranca", orderNumber, agente, ...} → o cliente
@@ -37,9 +37,10 @@ const ABA = "Reembolsos";
    AVISO_COPIA: e-mails fixos que recebem cópia do pedido novo e do lembrete. */
 const AVISO_COPIA = [];
 
-/* Prazo do reembolso, em dias úteis (segunda a sexta) a partir da Data solicitada.
-   O site manda o prazo padrão dele (RM_PRAZO_PADRAO); este valor vale para pedidos que vierem sem prazo. */
-const PRAZO_PADRAO_DIAS = 5;
+/* Prazo do reembolso, em dias corridos a partir da Data solicitada: entre PRAZO_MIN_DIAS e PRAZO_MAX_DIAS.
+   "Prazo até" (que decide se o prazo expirou) é a data do fim da janela.
+   Mude junto com RM_PRAZO_MIN / RM_PRAZO_MAX no index.html. */
+const PRAZO_MIN_DIAS = 14, PRAZO_MAX_DIAS = 20;
 const LEMBRETE_DIAS_MIN = 1;        /* lembrete lista pendentes há pelo menos N dias */
 const LEMBRETE_HORA = 9;            /* hora do lembrete, no fuso abaixo */
 const FUSO = "America/Sao_Paulo";
@@ -47,12 +48,12 @@ const REMETENTE = "PagAmerican · Reembolso manual";
 
 const ST_PENDENTE = "Pendente", ST_FEITO = "Feito", ST_RECUSADO = "Recusado";
 
-/* [chave, cabeçalho, largura] — a ordem aqui é a ordem das colunas na planilha */
+/* [chave, cabeçalho, largura, nomes antigos] — a ordem aqui é a ordem das colunas na planilha */
 const RCOLS = [
   ["protocolo", "Protocolo", 140], ["recebido", "Recebido em", 130], ["agente", "Agente", 130],
   ["order", "Order Number", 110], ["valor", "Valor do refund (US$)", 140], ["pct", "Percentual do refund (%)", 150], ["email", "E-mail do cliente", 230],
   ["processador", "Processador", 120], ["dataSolicitada", "Data solicitada", 120],
-  ["prazoDias", "Prazo (dias úteis)", 110], ["prazoAte", "Prazo até", 110], ["obsAgente", "Observações do agente", 260],
+  ["prazoDias", "Prazo", 260, ["Prazo (dias úteis)"]], ["prazoAte", "Prazo até", 110], ["obsAgente", "Observações do agente", 260],
   ["anteriores", "Solicitações anteriores", 190],
   ["status", "Status", 110], ["feitoPor", "Feito por", 200], ["feitoEm", "Feito em", 130], ["obs", "Observações", 260],
   ["cobrancas", "Cliente cobrou", 110], ["ultimaCobranca", "Última cobrança", 230]
@@ -80,10 +81,14 @@ function aba_() {
   return ss.getSheetByName(ABA) || ss.getSheets()[0];
 }
 /* índice (0-based) de cada coluna pelo cabeçalho da linha 1 */
+/* posição da coluna pelo cabeçalho atual ou por um nome antigo */
+function colIdx_(heads, c) {
+  return [c[1]].concat(c[3] || []).map(n => heads.indexOf(norm_(n))).filter(i => i >= 0).concat(-1)[0];
+}
 function mapa_(sh) {
   const heads = sh.getRange(1, 1, 1, sh.getLastColumn()).getDisplayValues()[0].map(norm_);
   const idx = {};
-  RCOLS.forEach(c => { idx[c[0]] = heads.indexOf(norm_(c[1])); });
+  RCOLS.forEach(c => { idx[c[0]] = colIdx_(heads, c); });
   ["order", "status"].forEach(k => {
     if (idx[k] < 0) throw new Error("Coluna \"" + RCOLS.find(c => c[0] === k)[1] + "\" não encontrada. Não renomeie as colunas da planilha.");
   });
@@ -117,14 +122,13 @@ function lerDataBr_(txt) {
 }
 function dataBr_(dt) { const p = n => String(n).padStart(2, "0"); return p(dt.getDate()) + "/" + p(dt.getMonth() + 1) + "/" + dt.getFullYear(); }
 function hojeBr_() { return lerDataBr_(Utilities.formatDate(new Date(), FUSO, "dd/MM/yyyy")); }
-/* soma N dias úteis (segunda a sexta; feriados não entram) */
-function somarDiasUteis_(dt, n) {
-  const d = new Date(dt.getTime());
-  let falta = n;
-  while (falta > 0) { d.setDate(d.getDate() + 1); const w = d.getDay(); if (w !== 0 && w !== 6) falta--; }
-  return d;
+/* soma N dias corridos */
+function somarDias_(dt, n) { const d = new Date(dt.getTime()); d.setDate(d.getDate() + n); return d; }
+/* janela do refund a partir da data solicitada */
+function janela_(base) {
+  const de = dataBr_(somarDias_(base, PRAZO_MIN_DIAS)), ate = dataBr_(somarDias_(base, PRAZO_MAX_DIAS));
+  return { de: de, ate: ate, texto: PRAZO_MIN_DIAS + " a " + PRAZO_MAX_DIAS + " dias corridos (de " + de + " a " + ate + ")" };
 }
-function prazoDias_(v) { const n = parseInt(String(v || ""), 10); return n >= 1 && n <= 60 ? n : PRAZO_PADRAO_DIAS; }
 /* Situação de um pedido: feito, recusado, dentro do prazo ou prazo expirado */
 function situacao_(status, prazoAteTxt) {
   const st = norm_(status);
@@ -184,9 +188,8 @@ function doPost(e) {
     put("order", texto(String(d.orderNumber).trim())); put("valor", valor > 0 ? valor : ""); put("pct", valor > 0 ? "" : pct);
     put("email", String(d.email).trim()); put("processador", String(d.processador).trim());
     put("dataSolicitada", texto(d.dataSolicitada)); put("obsAgente", d.observacoes || "");
-    const prazo = prazoDias_(d.prazoDias), base = lerDataBr_(d.dataSolicitada) || hojeBr_();
-    const prazoAte = dataBr_(somarDiasUteis_(base, prazo));
-    put("prazoDias", prazo); put("prazoAte", texto(prazoAte)); d.prazoAte = prazoAte; d.prazoDias = prazo;
+    const jan = janela_(lerDataBr_(d.dataSolicitada) || hojeBr_()), prazoAte = jan.ate;
+    put("prazoDias", jan.texto); put("prazoAte", texto(prazoAte)); d.prazoAte = prazoAte; d.prazoTexto = jan.texto;
     put("anteriores", resumoAnt); put("status", ST_PENDENTE);
     sh.appendRow(row);
     const linha = sh.getLastRow();
@@ -196,7 +199,8 @@ function doPost(e) {
 
     let avisados = 0;
     try { avisados = avisarNovo_(sh, linha, d, valorTxt_(valor, pct), protocolo, resumoAnt); } catch (err) { console.error("Aviso por e-mail falhou: " + err); }
-    return json_({ ok: true, protocolo: protocolo, avisados: avisados, repetido: anteriores.length > 0 });
+    return json_({ ok: true, protocolo: protocolo, avisados: avisados, repetido: anteriores.length > 0,
+      prazoDe: jan.de, prazoAte: jan.ate, prazoTexto: jan.texto });
   } catch (err) {
     return json_({ ok: false, erro: String(err && err.message || err) });
   } finally {
@@ -261,7 +265,7 @@ function avisarNovo_(sh, linha, d, valor, protocolo, resumoAnt) {
   const assunto = "Reembolso manual para fazer – Order " + d.orderNumber + " (" + valor + ")";
   const linhas = [["Protocolo", protocolo], ["Order Number", d.orderNumber], ["Valor do refund", valor],
     ["Processador", d.processador], ["Data solicitada", d.dataSolicitada],
-    ["Prazo informado ao cliente", d.prazoDias + " dias úteis, até " + d.prazoAte], ["Agente", d.agente],
+    ["Prazo informado ao cliente", d.prazoTexto], ["Agente", d.agente],
     ["Observações", d.observacoes], ["Solicitações anteriores", resumoAnt]];
   const texto = "Olá!\n\nChegou um reembolso manual para fazer:\n\n" +
     linhas.map(l => l[0] + ": " + (l[1] || "-")).join("\n") +
@@ -443,7 +447,11 @@ function configurar() {
   } else {
     /* planilha que já existe: acrescenta no fim as colunas novas que ainda não estão lá */
     const heads = sh.getRange(1, 1, 1, sh.getLastColumn()).getDisplayValues()[0].map(norm_);
-    RCOLS.filter(c => heads.indexOf(norm_(c[1])) < 0).forEach(c => {
+    RCOLS.forEach(c => {   /* coluna com nome antigo: renomeia */
+      const i = colIdx_(heads, c);
+      if (i >= 0 && heads[i] !== norm_(c[1])) { sh.getRange(1, i + 1).setValue(c[1]); sh.setColumnWidth(i + 1, c[2]); }
+    });
+    RCOLS.filter(c => colIdx_(heads, c) < 0).forEach(c => {
       const col = sh.getLastColumn() + 1;
       sh.getRange(1, col).setValue(c[1]).setFontWeight("bold").setBackground("#1f3a5f").setFontColor("#ffffff").setWrap(true).setVerticalAlignment("middle");
       sh.setColumnWidth(col, c[2]);

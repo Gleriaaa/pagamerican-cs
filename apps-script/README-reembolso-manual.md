@@ -12,7 +12,7 @@ Enquanto a processadora estiver com problema, os agentes **não fazem o refund n
    - processador;
    - data solicitada;
    - observações, se precisar.
-3. O pedido entra na planilha **Reembolsos manuais — PagAmerican (interno)** com o Status **Pendente** e a data **Prazo até**: a data solicitada mais o prazo padrão de 5 dias úteis (`RM_PRAZO_PADRAO` no `index.html`) (segunda a sexta; feriados não contam). O **dono da planilha** recebe um e-mail na hora.
+3. O pedido entra na planilha **Reembolsos manuais — PagAmerican (interno)** com o Status **Pendente** e a data **Prazo até**: o fim da janela de **14 a 20 dias corridos** a partir da data solicitada (`PRAZO_MIN_DIAS` / `PRAZO_MAX_DIAS` no script e `RM_PRAZO_MIN` / `RM_PRAZO_MAX` no `index.html`). A coluna **Prazo** guarda a janela com as datas, por exemplo "14 a 20 dias corridos (de 29/12/2026 a 04/01/2027)". Depois do envio, o site mostra ao agente as duas datas e um botão **Copiar para o ticket**. O **dono da planilha** recebe um e-mail na hora.
 4. O Gabriel ou o Victor faz o refund e muda o Status para **Feito**, ou para **Recusado** com o motivo em Observações. As colunas **Feito por** e **Feito em** se preenchem sozinhas.
 
 ## Pedido repetido

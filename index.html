@@ -2264,7 +2264,7 @@ function rsRememberAgent(){try{localStorage.setItem("end_agent",rsV("agent"))}ca
    que só o Gabriel e o Victor acessam. Reaproveita endEsc, endCopy e compToast. */
 const RM_API_URL="https://script.google.com/macros/s/AKfycbwuwGIc7hzP4tEHTDiNzqHiBKllvAzdyAqyB1d6N7pssJ23j2fXHu7RszAh8_GpKFpq/exec";  /* URL /exec do Web App de apps-script/reembolso-manual.gs (ver README-reembolso-manual.md) */
 const RM_API_KEY="pa-rm-Dpo7cHcatm5IvGx7zsI5";  /* mesma chave de CHAVE em reembolso-manual.gs */
-const RM_PRAZO_PADRAO=5;  /* prazo do reembolso em dias úteis, contado da data solicitada (vai para a planilha em todo pedido) */
+const RM_PRAZO_MIN=14,RM_PRAZO_MAX=20;  /* prazo do refund em dias corridos, contado da data solicitada (igual a PRAZO_MIN_DIAS / PRAZO_MAX_DIAS no script) */
 
 let RM_PROTO="",rmSending=false;
 const $m=id=>document.getElementById("rm-"+id);
@@ -2288,13 +2288,11 @@ const rmValorLabel=()=>rmPctTxt()?`${rmPctTxt()}% do pedido`:rmValorTxt()?`US$ $
 /* yyyy-mm-dd → dd/mm/yyyy */
 const rmDataTxt=()=>{const m=rmV("data").match(/^(\d{4})-(\d{2})-(\d{2})$/);return m?`${m[3]}/${m[2]}/${m[1]}`:"";};
 function rmToday(){const d=new Date(),p=n=>String(n).padStart(2,"0");return`${d.getFullYear()}-${p(d.getMonth()+1)}-${p(d.getDate())}`;}
-const rmPrazo=()=>RM_PRAZO_PADRAO;
-/* data solicitada + N dias úteis (segunda a sexta), igual ao script */
-function rmPrazoAte(){
-  const m=rmV("data").match(/^(\d{4})-(\d{2})-(\d{2})$/),n=rmPrazo();if(!m||!n)return"";
-  const d=new Date(+m[1],+m[2]-1,+m[3]);let f=n;
-  while(f>0){d.setDate(d.getDate()+1);const w=d.getDay();if(w!==0&&w!==6)f--;}
-  const p=x=>String(x).padStart(2,"0");return`${p(d.getDate())}/${p(d.getMonth()+1)}/${d.getFullYear()}`;
+/* janela do refund: data solicitada + 14 e + 20 dias corridos, igual ao script */
+function rmJanela(){
+  const m=rmV("data").match(/^(\d{4})-(\d{2})-(\d{2})$/);if(!m)return null;
+  const p=x=>String(x).padStart(2,"0"),f=n=>{const d=new Date(+m[1],+m[2]-1,+m[3]+n);return`${p(d.getDate())}/${p(d.getMonth()+1)}/${d.getFullYear()}`;};
+  return{de:f(RM_PRAZO_MIN),ate:f(RM_PRAZO_MAX)};
 }
 
 function rmChecks(){
@@ -2314,7 +2312,7 @@ function rmValidate(){
 }
 function rmData(){
   return{protocolo:RM_PROTO,agente:rmV("agent"),orderNumber:rmV("order").replace(/[^\w-]/g,""),valor:rmValorTxt(),percentual:rmPctTxt(),
-    email:rmV("email"),processador:rmV("proc"),dataSolicitada:rmDataTxt(),prazoDias:rmPrazo()||"",observacoes:rmV("note")};
+    email:rmV("email"),processador:rmV("proc"),dataSolicitada:rmDataTxt(),observacoes:rmV("note")};
 }
 function rmRender(){
   const d=rmData();
@@ -2329,6 +2327,7 @@ function rmCopyText(){
 }
 
 function rmShowResult(kind,html){const r=$m("result");r.className="end-result show "+kind;r.innerHTML=html;}
+let RM_ULTIMO="";
 async function rmSend(confirmarRepetido){
   if(rmSending||!rmValidate())return;
   if(!RM_API_URL){rmShowResult("err","A planilha de reembolsos manuais ainda não foi conectada a este site. Use <b>Copiar resumo</b> e mande para o Gabriel ou o Victor.");return;}
@@ -2344,7 +2343,9 @@ async function rmSend(confirmarRepetido){
       return;
     }
     if(!j.ok)throw new Error(j.erro||"Erro desconhecido");
-    rmShowResult(j.avisados===0?"alert":"ok",`<b>✓ Enviado — protocolo ${endEsc(j.protocolo)}</b>`+(j.jaExistia?"<br>Esse pedido já estava na planilha.":"")+(j.repetido?"<br>Registrado como pedido repetido da mesma order.":"")+(j.avisados===0?"<br>⚠ Ninguém foi avisado por e-mail: avise o Gabriel ou o Victor informando o protocolo.":""));
+    const jan=j.prazoDe?{de:j.prazoDe,ate:j.prazoAte}:(rmJanela()||{de:"",ate:""}),dias=`${RM_PRAZO_MIN} a ${RM_PRAZO_MAX} dias corridos`;
+    RM_ULTIMO=`Reembolso manual solicitado. Protocolo: ${j.protocolo}. Order: ${d.orderNumber}. Valor: ${rmValorLabel()}. Prazo para o refund: de ${dias}, entre ${jan.de} e ${jan.ate}.`;
+    rmShowResult(j.avisados===0?"alert":"ok",`<b>✓ Enviado — protocolo ${endEsc(j.protocolo)}</b><br>Refund entre <b>${endEsc(jan.de)}</b> e <b>${endEsc(jan.ate)}</b> (${dias}). Informe ao cliente e anote no ticket.`+(j.jaExistia?"<br>Esse pedido já estava na planilha.":"")+(j.repetido?"<br>Registrado como pedido repetido da mesma order.":"")+(j.avisados===0?"<br>⚠ Ninguém foi avisado por e-mail: avise o Gabriel ou o Victor informando o protocolo.":"")+`<div class="comp-actions" style="margin-top:8px"><button class="comp-btn ghost" onclick="endCopy(RM_ULTIMO,'Copiado para colar no ticket ✓')">Copiar para o ticket</button></div>`);
     rmClear(true);
   }catch(e){
     console.error(e);
@@ -2404,7 +2405,7 @@ async function rmConsultar(){
     out.innerHTML=j.pedidos.map(r=>{
       const rows=[["Situação",`<span class="rs-badge ${cls[r.situacao]||""}">${endEsc(r.situacaoTexto)}</span>`],
         ["Valor",endEsc(r.valor)],["Data solicitada",endEsc(r.dataSolicitada)],
-        ["Prazo",r.prazoAte?`${endEsc(r.prazoDias)} dias úteis, até ${endEsc(r.prazoAte)}`:""],
+        ["Prazo",/^\d+$/.test(String(r.prazoDias||"").trim())?`${endEsc(r.prazoDias)} dias úteis, até ${endEsc(r.prazoAte)}`:r.prazoDias?endEsc(r.prazoDias):r.prazoAte?`até ${endEsc(r.prazoAte)}`:""],
         ["Feito em",endEsc(r.feitoEm)],["Cliente cobrou",r.cobrancas?r.cobrancas+"x":""],["Pedido por",endEsc(r.agente)]];
       return`<div class="rs-trk-item">${rows.filter(([k,v])=>v||k==="Situação").map(([k,v])=>`<div class="end-row"><div class="k">${k}</div><div class="v">${v}</div></div>`).join("")}</div>`;
     }).join("");
