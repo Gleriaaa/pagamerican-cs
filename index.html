@@ -2239,7 +2239,7 @@ function rsRememberAgent(){try{localStorage.setItem("end_agent",rsV("agent"))}ca
 /* ===== REEMBOLSO MANUAL =====
    Envia o pedido para a planilha interna de reembolsos manuais (apps-script/reembolso-manual.gs),
    que só o Gabriel e o Victor acessam. Reaproveita endEsc, endCopy e compToast. */
-const RM_API_URL="";  /* URL /exec do Web App de apps-script/reembolso-manual.gs (ver README-reembolso-manual.md) */
+const RM_API_URL="https://script.google.com/macros/s/AKfycbwuwGIc7hzP4tEHTDiNzqHiBKllvAzdyAqyB1d6N7pssJ23j2fXHu7RszAh8_GpKFpq/exec";  /* URL /exec do Web App de apps-script/reembolso-manual.gs (ver README-reembolso-manual.md) */
 const RM_API_KEY="pa-rm-Dpo7cHcatm5IvGx7zsI5";  /* mesma chave de CHAVE em reembolso-manual.gs */
 
 let RM_PROTO="",rmSending=false;
