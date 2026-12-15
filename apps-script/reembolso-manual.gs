@@ -5,13 +5,17 @@
    fazem o refund no backoffice: eles enviam a solicitação pelo
    CS Tools (aba "Reembolso manual") e ela cai nesta planilha.
    - POST {chave, acao:"adicionar", ...} → grava a linha com
-        "Pendente" e avisa por e-mail quem tem acesso à planilha.
+        "Pendente", calcula o prazo (dias úteis a partir da Data
+        solicitada) e avisa por e-mail só o dono da planilha.
         Se a order já tiver solicitação, NÃO grava e devolve as
         anteriores; o site só grava se o agente confirmar.
    - POST {chave, acao:"cobranca", orderNumber, agente, ...} → o cliente
         voltou dizendo que o prazo expirou: marca as linhas pendentes da
         order em vermelho (Cliente cobrou / Última cobrança) e manda um
-        alerta URGENTE. Se já foi Feito, não alerta e devolve a data.
+        alerta URGENTE para o dono e os editores. Se ainda está dentro do
+        prazo, só alerta se o agente confirmar. Se já foi Feito, não alerta.
+   - GET ?chave=...&order=... → consulta para os agentes: status e prazo
+        de cada pedido da order (sem o e-mail do cliente).
    - aoEditar → quando o Status vira Feito ou Recusado, preenche
         "Feito por" e "Feito em".
    - lembreteDiario() → todo dia, e-mail com os pendentes há
@@ -26,10 +30,16 @@ const CHAVE = "pa-rm-Dpo7cHcatm5IvGx7zsI5";   /* igual a RM_API_KEY no index.htm
 const PLANILHA_ID = "";
 const ABA = "Reembolsos";
 
-/* Quem recebe os avisos: todos com acesso de Editor à planilha (inclusive o dono).
-   Para incluir alguém, compartilhe como Editor; para tirar, remova o acesso.
-   AVISO_COPIA: e-mails fixos que recebem cópia, ex.: ["victor.silva@pagamerican.com.br"] */
+/* Quem recebe cada aviso:
+   - pedido novo e lembrete diário → só o DONO da planilha (quem rodou configurar);
+   - "cliente cobrou: prazo expirou" → o dono + todos com acesso de Editor.
+   Para incluir alguém no alerta de prazo expirado, compartilhe a planilha como Editor.
+   AVISO_COPIA: e-mails fixos que recebem cópia do pedido novo e do lembrete. */
 const AVISO_COPIA = [];
+
+/* Prazo do reembolso, em dias úteis (segunda a sexta) a partir da Data solicitada.
+   O agente informa o prazo no formulário; este valor vale para pedidos que vierem sem prazo. */
+const PRAZO_PADRAO_DIAS = 5;
 const LEMBRETE_DIAS_MIN = 1;        /* lembrete lista pendentes há pelo menos N dias */
 const LEMBRETE_HORA = 9;            /* hora do lembrete, no fuso abaixo */
 const FUSO = "America/Sao_Paulo";
@@ -41,7 +51,8 @@ const ST_PENDENTE = "Pendente", ST_FEITO = "Feito", ST_RECUSADO = "Recusado";
 const RCOLS = [
   ["protocolo", "Protocolo", 140], ["recebido", "Recebido em", 130], ["agente", "Agente", 130],
   ["order", "Order Number", 110], ["valor", "Valor do refund (US$)", 140], ["email", "E-mail do cliente", 230],
-  ["processador", "Processador", 120], ["dataSolicitada", "Data solicitada", 120], ["obsAgente", "Observações do agente", 260],
+  ["processador", "Processador", 120], ["dataSolicitada", "Data solicitada", 120],
+  ["prazoDias", "Prazo (dias úteis)", 110], ["prazoAte", "Prazo até", 110], ["obsAgente", "Observações do agente", 260],
   ["anteriores", "Solicitações anteriores", 190],
   ["status", "Status", 110], ["feitoPor", "Feito por", 200], ["feitoEm", "Feito em", 130], ["obs", "Observações", 260],
   ["cobrancas", "Cliente cobrou", 110], ["ultimaCobranca", "Última cobrança", 230]
@@ -86,6 +97,33 @@ function valorNum_(v) {
   return isFinite(n) ? n : NaN;
 }
 function dinheiro_(n) { return isFinite(n) ? "US$ " + n.toFixed(2) : "-"; }
+
+/* ---------- prazo ---------- */
+function lerDataBr_(txt) {
+  const m = String(txt || "").replace(/^'/, "").match(/^(\d{1,2})\/(\d{1,2})\/(\d{4})/);
+  return m ? new Date(Number(m[3]), Number(m[2]) - 1, Number(m[1])) : null;
+}
+function dataBr_(dt) { const p = n => String(n).padStart(2, "0"); return p(dt.getDate()) + "/" + p(dt.getMonth() + 1) + "/" + dt.getFullYear(); }
+function hojeBr_() { return lerDataBr_(Utilities.formatDate(new Date(), FUSO, "dd/MM/yyyy")); }
+/* soma N dias úteis (segunda a sexta; feriados não entram) */
+function somarDiasUteis_(dt, n) {
+  const d = new Date(dt.getTime());
+  let falta = n;
+  while (falta > 0) { d.setDate(d.getDate() + 1); const w = d.getDay(); if (w !== 0 && w !== 6) falta--; }
+  return d;
+}
+function prazoDias_(v) { const n = parseInt(String(v || ""), 10); return n >= 1 && n <= 60 ? n : PRAZO_PADRAO_DIAS; }
+/* Situação de um pedido: feito, recusado, dentro do prazo ou prazo expirado */
+function situacao_(status, prazoAteTxt) {
+  const st = norm_(status);
+  if (st === norm_(ST_FEITO)) return { codigo: "feito", texto: "Reembolso feito" };
+  if (st === norm_(ST_RECUSADO)) return { codigo: "recusado", texto: "Recusado" };
+  const ate = lerDataBr_(prazoAteTxt), hoje = hojeBr_();
+  if (!ate) return { codigo: "semprazo", texto: "Pendente, sem prazo registrado" };
+  const dias = Math.round((ate.getTime() - hoje.getTime()) / 86400000);
+  if (dias >= 0) return { codigo: "dentro", texto: dias === 0 ? "Dentro do prazo: vence hoje" : "Dentro do prazo: vence em " + dataBr_(ate) + " (faltam " + dias + " dia" + (dias === 1 ? "" : "s") + ")" };
+  return { codigo: "expirado", texto: "Prazo expirado em " + dataBr_(ate) + " (há " + (-dias) + " dia" + (dias === -1 ? "" : "s") + ")" };
+}
 
 /* ---------- novo pedido de reembolso ---------- */
 function doPost(e) {
@@ -134,6 +172,9 @@ function doPost(e) {
     put("order", texto(String(d.orderNumber).trim())); put("valor", valor);
     put("email", String(d.email).trim()); put("processador", String(d.processador).trim());
     put("dataSolicitada", texto(d.dataSolicitada)); put("obsAgente", d.observacoes || "");
+    const prazo = prazoDias_(d.prazoDias), base = lerDataBr_(d.dataSolicitada) || hojeBr_();
+    const prazoAte = dataBr_(somarDiasUteis_(base, prazo));
+    put("prazoDias", prazo); put("prazoAte", texto(prazoAte)); d.prazoAte = prazoAte; d.prazoDias = prazo;
     put("anteriores", resumoAnt); put("status", ST_PENDENTE);
     sh.appendRow(row);
     const linha = sh.getLastRow();
@@ -151,21 +192,51 @@ function doPost(e) {
   }
 }
 
-/* GET só responde se a chave está certa (serve para testar a URL). Não devolve dados. */
+/* GET ?chave=...            → só confirma que a URL responde.
+   GET ?chave=...&order=123  → consulta para os agentes: pedidos da order com status e prazo.
+                               Nunca devolve o e-mail do cliente. */
 function doGet(e) {
-  const p = (e && e.parameter) || {};
-  if (p.chave !== CHAVE) return json_({ ok: false, erro: "Chave inválida." });
-  return json_({ ok: true, servico: "reembolso-manual" });
+  try {
+    const p = (e && e.parameter) || {};
+    if (p.chave !== CHAVE) return json_({ ok: false, erro: "Chave inválida." });
+    if (!p.order) return json_({ ok: true, servico: "reembolso-manual" });
+    const alvo = orderKey_(p.order);
+    const sh = aba_(), m = mapa_(sh), last = sh.getLastRow();
+    const vals = last > 1 ? sh.getRange(2, 1, last - 1, m.ncols).getDisplayValues() : [];
+    const g = (row, k) => (m.idx[k] >= 0 ? row[m.idx[k]] : "");
+    const pedidos = vals.filter(r => orderKey_(g(r, "order")) === alvo).map(r => {
+      const s = situacao_(g(r, "status"), g(r, "prazoAte"));
+      return {
+        recebido: g(r, "recebido"), dataSolicitada: g(r, "dataSolicitada"), valor: g(r, "valor"),
+        processador: g(r, "processador"), agente: g(r, "agente"), status: g(r, "status"),
+        prazoDias: g(r, "prazoDias"), prazoAte: g(r, "prazoAte"), feitoEm: g(r, "feitoEm"),
+        cobrancas: Number(g(r, "cobrancas")) || 0, situacao: s.codigo, situacaoTexto: s.texto
+      };
+    });
+    return json_({ ok: true, order: p.order, pedidos: pedidos });
+  } catch (err) {
+    return json_({ ok: false, erro: String(err && err.message || err) });
+  }
 }
 
 /* ---------- avisos por e-mail ---------- */
-/* Dono + editores da planilha, sem repetir. Os e-mails nunca trazem o e-mail do cliente. */
-function destinatarios_(sh) {
-  const ss = sh.getParent(), lista = [];
-  try { const o = ss.getOwner(); if (o) lista.push(o.getEmail()); } catch (x) {}
-  ss.getEditors().forEach(u => lista.push(u.getEmail()));
-  AVISO_COPIA.forEach(x => lista.push(x));
+/* Os e-mails nunca trazem o e-mail do cliente. */
+function limpaLista_(lista) {
   return lista.map(x => String(x || "").toLowerCase().trim()).filter((x, i, a) => x && a.indexOf(x) === i);
+}
+/* Pedido novo e lembrete: só o dono da planilha (+ AVISO_COPIA). */
+function dono_(sh) {
+  const lista = [];
+  try { const o = sh.getParent().getOwner(); if (o) lista.push(o.getEmail()); } catch (x) {}
+  if (!lista.length) lista.push(Session.getEffectiveUser().getEmail());
+  AVISO_COPIA.forEach(x => lista.push(x));
+  return limpaLista_(lista);
+}
+/* Prazo expirado: o dono + todos os editores da planilha. */
+function destinatarios_(sh) {
+  const lista = dono_(sh);
+  sh.getParent().getEditors().forEach(u => lista.push(u.getEmail()));
+  return limpaLista_(lista);
 }
 function enviar_(para, assunto, texto, html) {
   if (!para.length) { console.warn("Ninguém recebe o aviso: compartilhe a planilha como Editor."); return 0; }
@@ -177,7 +248,8 @@ function avisarNovo_(sh, linha, d, valor, protocolo, resumoAnt) {
   const link = link_(sh, linha);
   const assunto = "Reembolso manual para fazer – Order " + d.orderNumber + " (" + dinheiro_(valor) + ")";
   const linhas = [["Protocolo", protocolo], ["Order Number", d.orderNumber], ["Valor do refund", dinheiro_(valor)],
-    ["Processador", d.processador], ["Data solicitada", d.dataSolicitada], ["Agente", d.agente],
+    ["Processador", d.processador], ["Data solicitada", d.dataSolicitada],
+    ["Prazo informado ao cliente", d.prazoDias + " dias úteis, até " + d.prazoAte], ["Agente", d.agente],
     ["Observações", d.observacoes], ["Solicitações anteriores", resumoAnt]];
   const texto = "Olá!\n\nChegou um reembolso manual para fazer:\n\n" +
     linhas.map(l => l[0] + ": " + (l[1] || "-")).join("\n") +
@@ -188,7 +260,7 @@ function avisarNovo_(sh, linha, d, valor, protocolo, resumoAnt) {
       (l[0] === "Solicitações anteriores" && /^⚠/.test(l[1]) ? " style='color:#b54708'" : "") + ">" + esc_(l[1] || "-") + "</b></td></tr>").join("") +
     "</table><p>O e-mail do cliente está na planilha. Depois de fazer o refund, mude o <b>Status</b> para <b>Feito</b> (ou <b>Recusado</b>, com o motivo em Observações).</p>" +
     "<p><a href='" + link + "'>Abrir a linha na planilha</a></p>";
-  return enviar_(destinatarios_(sh), assunto, texto, html);
+  return enviar_(dono_(sh), assunto, texto, html);
 }
 
 /* ---------- cliente cobrou: o prazo dado pelo agente expirou ---------- */
@@ -209,49 +281,59 @@ function registrarCobranca_(d) {
   if (!linhas.length) return { ok: false, naoEncontrado: true };
 
   const quando = agora_() + " · " + String(d.agente).trim() + (d.ticket ? " · ticket " + String(d.ticket).replace(/^#/, "") : "");
-  const pendentes = [], resolvidos = [];
+  const abertos = [], resolvidos = [];
   linhas.forEach(l => {
     const info = {
       linha: l.linha, protocolo: g(l.row, "protocolo"), recebido: g(l.row, "recebido"), valor: g(l.row, "valor"),
       processador: g(l.row, "processador"), agente: g(l.row, "agente"), status: g(l.row, "status"),
       feitoPor: g(l.row, "feitoPor"), feitoEm: g(l.row, "feitoEm"), dias: diasDesde_(g(l.row, "recebido")),
-      cobrancas: (Number(g(l.row, "cobrancas")) || 0)
+      prazoAte: g(l.row, "prazoAte"), cobrancas: (Number(g(l.row, "cobrancas")) || 0)
     };
-    if (norm_(info.status) === norm_(ST_PENDENTE) || !info.status) {
-      info.cobrancas += 1;
-      sh.getRange(l.linha, m.idx.cobrancas + 1).setValue(info.cobrancas).setBackground(COR.cobranca);
-      sh.getRange(l.linha, m.idx.ultimaCobranca + 1).setValue("'" + quando).setBackground(COR.cobranca);
-      pendentes.push(info);
-    } else resolvidos.push(info);
+    info.situacao = situacao_(info.status, info.prazoAte);
+    if (norm_(info.status) === norm_(ST_PENDENTE) || !info.status) abertos.push(info); else resolvidos.push(info);
+  });
+
+  /* Só alerta o que já passou do prazo (ou não tem prazo). Dentro do prazo, o site mostra a data
+     ao agente e só alerta se ele confirmar (forcar). */
+  const dentro = abertos.filter(x => x.situacao.codigo === "dentro");
+  const pendentes = d.forcar ? abertos : abertos.filter(x => x.situacao.codigo !== "dentro");
+  pendentes.forEach(info => {
+    info.cobrancas += 1;
+    sh.getRange(info.linha, m.idx.cobrancas + 1).setValue(info.cobrancas).setBackground(COR.cobranca);
+    sh.getRange(info.linha, m.idx.ultimaCobranca + 1).setValue("'" + quando).setBackground(COR.cobranca);
   });
 
   let avisados = 0;
   if (pendentes.length) {
     try { avisados = avisarCobranca_(sh, d, pendentes); } catch (err) { console.error("Alerta de cobrança falhou: " + err); }
   }
-  const limpa = x => ({ recebido: x.recebido, valor: x.valor, status: x.status, feitoEm: x.feitoEm, cobrancas: x.cobrancas, dias: x.dias });
-  return { ok: true, pendentes: pendentes.map(limpa), resolvidos: resolvidos.map(limpa), avisados: avisados };
+  const limpa = x => ({ recebido: x.recebido, valor: x.valor, status: x.status, feitoEm: x.feitoEm, cobrancas: x.cobrancas,
+    dias: x.dias, prazoAte: x.prazoAte, situacao: x.situacao.codigo, situacaoTexto: x.situacao.texto });
+  return { ok: true, pendentes: pendentes.map(limpa), resolvidos: resolvidos.map(limpa),
+    dentroDoPrazo: d.forcar ? [] : dentro.map(limpa), avisados: avisados };
 }
 
 function avisarCobranca_(sh, d, pendentes) {
   const total = pendentes.reduce((s, r) => s + (valorNum_(r.valor) || 0), 0);
   const vezes = Math.max.apply(null, pendentes.map(r => r.cobrancas));
-  const assunto = "URGENTE: cliente cobrando reembolso – Order " + d.orderNumber + " (prazo expirou" + (vezes > 1 ? ", " + vezes + "ª cobrança" : "") + ")";
+  const noPrazo = pendentes.every(r => r.situacao && r.situacao.codigo === "dentro");
+  const assunto = "URGENTE: cliente cobrando reembolso – Order " + d.orderNumber + " (" + (noPrazo ? "ainda no prazo, agente pediu alerta" : "prazo expirou") +
+    (vezes > 1 ? ", " + vezes + "ª cobrança" : "") + ")";
   const cab = [["Order Number", d.orderNumber], ["Agente que registrou a cobrança", d.agente],
     ["Ticket", d.ticket], ["Observações do agente", d.observacoes], ["Valor pendente", dinheiro_(total)]];
   const texto = "Olá!\n\nO cliente voltou dizendo que o prazo informado pelo agente para o reembolso já expirou.\n\n" +
     cab.map(l => l[0] + ": " + (l[1] || "-")).join("\n") + "\n\nPedidos pendentes desta order:\n" +
     pendentes.map(r => "- " + r.protocolo + " | US$ " + r.valor + " | " + r.processador + " | pedido em " + r.recebido +
-      (r.dias != null ? " (" + r.dias + " dia" + (r.dias === 1 ? "" : "s") + ")" : "") + " | cobrou " + r.cobrancas + "x\n  " + link_(sh, r.linha)).join("\n") +
+      (r.dias != null ? " (" + r.dias + " dia" + (r.dias === 1 ? "" : "s") + ")" : "") + " | " + r.situacao.texto + " | cobrou " + r.cobrancas + "x\n  " + link_(sh, r.linha)).join("\n") +
     "\n\nDepois de fazer o refund, mude o Status para Feito.";
   const html = "<p>Olá!</p><p><b style='color:#b42318'>O cliente voltou dizendo que o prazo informado pelo agente para o reembolso já expirou.</b></p>" +
     "<table cellpadding='4' style='border-collapse:collapse'>" +
     cab.map(l => "<tr><td style='color:#666'>" + l[0] + "</td><td><b>" + esc_(l[1] || "-") + "</b></td></tr>").join("") + "</table>" +
     "<p>Pedidos pendentes desta order:</p><table cellpadding='5' style='border-collapse:collapse;font-size:13px'>" +
-    "<tr style='background:#f2f4f7'><th align='left'>Protocolo</th><th align='right'>Valor (US$)</th><th align='left'>Processador</th><th align='left'>Pedido em</th><th align='left'>Cobrou</th></tr>" +
+    "<tr style='background:#f2f4f7'><th align='left'>Protocolo</th><th align='right'>Valor (US$)</th><th align='left'>Processador</th><th align='left'>Pedido em</th><th align='left'>Prazo</th><th align='left'>Cobrou</th></tr>" +
     pendentes.map(r => "<tr style='border-top:1px solid #e4e7ec'><td><a href='" + link_(sh, r.linha) + "'><b>" + esc_(r.protocolo) + "</b></a></td><td align='right'>" + esc_(r.valor) +
       "</td><td>" + esc_(r.processador) + "</td><td>" + esc_(r.recebido) + (r.dias != null ? " <span style='color:#b54708'>(" + r.dias + " d)</span>" : "") +
-      "</td><td><b style='color:#b42318'>" + r.cobrancas + "x</b></td></tr>").join("") +
+      "</td><td>" + esc_(r.situacao.texto) + "</td><td><b style='color:#b42318'>" + r.cobrancas + "x</b></td></tr>").join("") +
     "</table><p>Depois de fazer o refund, mude o <b>Status</b> para <b>Feito</b>.</p>";
   if (!destinatarios_(sh).length) { console.warn("Ninguém recebe o alerta: compartilhe a planilha como Editor."); return 0; }
   MailApp.sendEmail(destinatarios_(sh).join(","), assunto, texto, { htmlBody: html, name: REMETENTE });
@@ -283,7 +365,7 @@ function lembreteDiario() {
   const total = pend.reduce((s, r) => s + (valorNum_(r.valor) || 0), 0);
   const MAX = 50, lista = pend.slice(0, MAX), resto = pend.length - lista.length;
   const link = link_(sh);
-  const assunto = "Lembrete: " + pend.length + " reembolso" + (pend.length > 1 ? "s" : "") + " manual" + (pend.length > 1 ? "is" : "") +
+  const assunto = "Lembrete: " + pend.length + " reembolso" + (pend.length > 1 ? "s" : "") + (pend.length > 1 ? " manuais" : " manual") +
     " pendente" + (pend.length > 1 ? "s" : "") + " (" + dinheiro_(total) + ")";
   const texto = "Olá!\n\nEstes reembolsos manuais ainda estão pendentes:\n\n" +
     lista.map(r => "- Order " + r.order + " | US$ " + r.valor + " | " + r.processador + " | pedido em " + r.recebido +
@@ -297,7 +379,7 @@ function lembreteDiario() {
       "</td><td>" + esc_(r.recebido) + (r.dias != null ? " <span style='color:#b54708'>(" + r.dias + " d)</span>" : "") + "</td><td>" + esc_(r.agente) + "</td></tr>").join("") +
     "</table>" + (resto > 0 ? "<p>...e mais " + resto + " na planilha.</p>" : "") +
     "<p>Total pendente: <b>" + dinheiro_(total) + "</b>. <a href='" + link + "'>Abrir a planilha</a></p>";
-  enviar_(destinatarios_(sh), assunto, texto, html);
+  enviar_(dono_(sh), assunto, texto, html);
 }
 
 /* ---------- edição na planilha: Status → Feito por / Feito em ---------- */
@@ -366,13 +448,14 @@ function configurar() {
   ScriptApp.newTrigger("lembreteDiario").timeBased().everyDays(1).atHour(LEMBRETE_HORA).inTimezone(FUSO).create();
 
   console.log("Planilha pronta: " + ss.getUrl());
-  console.log("Recebem os avisos: " + (destinatarios_(sh).join(", ") || "ninguém ainda"));
+  console.log("Pedido novo e lembrete: " + dono_(sh).join(", "));
+  console.log("Prazo expirado: " + destinatarios_(sh).join(", "));
 }
 
 /* Manda para VOCÊ um e-mail de teste (libera a permissão de e-mail na 1ª vez) e mostra quem recebe os avisos. */
 function testarAviso() {
   const eu = Session.getEffectiveUser().getEmail();
-  try { console.log("Recebem os avisos: " + (destinatarios_(aba_()).join(", ") || "ninguém (compartilhe a planilha como Editor)")); }
+  try { const sh = aba_(); console.log("Pedido novo e lembrete: " + dono_(sh).join(", ")); console.log("Prazo expirado: " + destinatarios_(sh).join(", ")); }
   catch (err) { console.log("Planilha: " + err); }
   MailApp.sendEmail(eu, "[TESTE] Reembolso manual para fazer – Order TEST-0001 (US$ 1.00)",
     "Teste do aviso de reembolso manual. Se este e-mail chegou, o envio de avisos está funcionando.",
