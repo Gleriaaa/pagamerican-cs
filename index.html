@@ -376,6 +376,10 @@ textarea{resize:vertical;font-family:inherit}
     <svg fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" viewBox="0 0 24 24"><path d="M21 12a9 9 0 1 1-3-6.7"/><polyline points="21 3 21 9 15 9"/></svg>
     Reenvio
   </div>
+  <div class="navtab" data-view="reembolso" onclick="switchView('reembolso')">
+    <svg fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" viewBox="0 0 24 24"><line x1="12" y1="1" x2="12" y2="23"/><path d="M17 5H9.5a3.5 3.5 0 0 0 0 7h5a3.5 3.5 0 0 1 0 7H6"/></svg>
+    Reembolso manual
+  </div>
 </div>
 
 <div class="view active" id="view-templates">
@@ -860,6 +864,79 @@ textarea{resize:vertical;font-family:inherit}
       </div>
       <div class="rs-trk-out" id="rs-trk-out"><div class="end-foot">Mostra se o reenvio ainda está na validação (ou foi reprovado) e, depois de aprovado, o tracking e o status que a fábrica preencheu.</div></div>
     </div>
+  </div>
+
+</div>
+</div>
+<div class="view" id="view-reembolso">
+<div class="comp-wrap">
+
+  <div class="comp-callout">
+    <b>Reembolso manual.</b> Por enquanto, <b>não faça o refund no backoffice</b>. Confirme ao cliente que o reembolso será feito, preencha aqui e clique em <b>Enviar para a planilha</b>. O Gabriel e o Victor recebem o pedido e fazem o refund. O sistema avisa se essa order já tem um pedido de reembolso.
+  </div>
+
+  <div class="panel">
+    <div class="sl2"><span class="sn">✓</span> Dados do reembolso</div>
+
+    <div class="field-block req" id="rmf-agent">
+      <label for="rm-agent">Agente</label>
+      <input type="text" id="rm-agent" list="ea-agents" placeholder="Seu nome" oninput="rmRender()" onchange="rmRememberAgent()" autocomplete="off">
+      <div class="req-note">Obrigatório.</div>
+    </div>
+    <div class="fg">
+      <div class="fgrp field-block req" id="rmf-order">
+        <label for="rm-order">Order number</label>
+        <input type="text" id="rm-order" inputmode="numeric" placeholder="Ex: 183156" oninput="rmRender()">
+        <div class="req-note">Obrigatório.</div>
+      </div>
+      <div class="fgrp field-block req" id="rmf-valor">
+        <label for="rm-valor">Valor do refund <span class="hint">(US$)</span></label>
+        <input type="text" id="rm-valor" inputmode="decimal" placeholder="Ex: 235.20" oninput="rmRender()">
+        <div class="req-note">Informe um valor maior que zero.</div>
+      </div>
+    </div>
+    <div class="field-block req" id="rmf-email">
+      <label for="rm-email">E-mail do cliente <span class="hint">(da order)</span></label>
+      <input type="email" id="rm-email" placeholder="cliente@email.com" oninput="rmRender()">
+      <div class="req-note">Informe um e-mail válido.</div>
+    </div>
+    <div class="fg">
+      <div class="fgrp field-block req" id="rmf-proc">
+        <label for="rm-proc">Processador</label>
+        <input type="text" id="rm-proc" list="rm-procs" placeholder="Ex: Worldpay" oninput="rmRender()" autocomplete="off">
+        <div class="req-note">Obrigatório.</div>
+      </div>
+      <div class="fgrp field-block req" id="rmf-data">
+        <label for="rm-data">Data solicitada</label>
+        <input type="date" id="rm-data" oninput="rmRender()">
+        <div class="req-note">Obrigatório.</div>
+      </div>
+    </div>
+    <datalist id="rm-procs"><option value="Worldpay"><option value="NMI/IPG"></datalist>
+
+    <div class="field-block">
+      <label for="rm-note">Observações <span class="hint">(opcional)</span></label>
+      <textarea id="rm-note" rows="2" placeholder="Ex: só o upsell; ticket 94338" oninput="rmRender()"></textarea>
+    </div>
+
+    <div class="comp-actions">
+      <button class="comp-btn ghost" onclick="rmClear()">Limpar</button>
+      <button class="comp-btn primary" id="rm-send" onclick="rmSend()">Enviar para a planilha</button>
+    </div>
+    <div class="end-result" id="rm-result"></div>
+    <div class="end-conn" id="rm-conn"><span class="dot"></span><span id="rm-conn-txt"></span></div>
+  </div>
+
+  <div class="comp-stage">
+    <div class="comp-preview-label">👁 Como o pedido vai chegar</div>
+    <div class="end-card">
+      <div class="end-card-head"><b>REEMBOLSO MANUAL</b><span class="end-proto" id="rm-proto"></span></div>
+      <div class="end-rows" id="rm-preview"></div>
+    </div>
+    <div class="comp-actions">
+      <button class="comp-btn ghost" onclick="rmCopyText()">Copiar resumo (plano B)</button>
+    </div>
+    <div class="end-foot">Nada fica salvo neste site: os dados vão direto para a planilha, que só o Gabriel e o Victor acessam.</div>
   </div>
 
 </div>
@@ -2155,6 +2232,106 @@ function rsRememberAgent(){try{localStorage.setItem("end_agent",rsV("agent"))}ca
   $r("conn").classList.toggle("on",!!RS_API_URL);
   $r("conn-txt").textContent=RS_API_URL?"Conectado à aba Reenvios da planilha":"Planilha ainda não conectada — use os botões de cópia";
   $r("send").disabled=!RS_API_URL;
+})();
+</script>
+
+<script>
+/* ===== REEMBOLSO MANUAL =====
+   Envia o pedido para a planilha interna de reembolsos manuais (apps-script/reembolso-manual.gs),
+   que só o Gabriel e o Victor acessam. Reaproveita endEsc, endCopy e compToast. */
+const RM_API_URL="https://script.google.com/macros/s/AKfycbwuwGIc7hzP4tEHTDiNzqHiBKllvAzdyAqyB1d6N7pssJ23j2fXHu7RszAh8_GpKFpq/exec";  /* URL /exec do Web App de apps-script/reembolso-manual.gs (ver README-reembolso-manual.md) */
+const RM_API_KEY="pa-rm-Dpo7cHcatm5IvGx7zsI5";  /* mesma chave de CHAVE em reembolso-manual.gs */
+
+let RM_PROTO="",rmSending=false;
+const $m=id=>document.getElementById("rm-"+id);
+const rmV=id=>($m(id).value||"").trim();
+
+function rmGenProto(){
+  const d=new Date(),p=n=>String(n).padStart(2,"0");
+  RM_PROTO=`REM-${String(d.getFullYear()).slice(2)}${p(d.getMonth()+1)}${p(d.getDate())}-${Math.random().toString(36).slice(2,6).toUpperCase()}`;
+}
+/* "235,20" ou "$1,235.20" → 235.2 / 1235.2 */
+function rmValorNum(){
+  let s=rmV("valor").replace(/[^0-9.,]/g,"");
+  if(/,\d{1,2}$/.test(s))s=s.replace(/\./g,"").replace(",",".");
+  else s=s.replace(/,/g,"");
+  const n=Number(s);return isFinite(n)?n:NaN;
+}
+const rmValorTxt=()=>{const n=rmValorNum();return n>0?n.toFixed(2):"";};
+/* yyyy-mm-dd → dd/mm/yyyy */
+const rmDataTxt=()=>{const m=rmV("data").match(/^(\d{4})-(\d{2})-(\d{2})$/);return m?`${m[3]}/${m[2]}/${m[1]}`:"";};
+function rmToday(){const d=new Date(),p=n=>String(n).padStart(2,"0");return`${d.getFullYear()}-${p(d.getMonth()+1)}-${p(d.getDate())}`;}
+
+function rmChecks(){
+  const bad={};
+  ["agent","order","proc"].forEach(k=>{if(!rmV(k))bad[k]=1});
+  if(!(rmValorNum()>0))bad.valor=1;
+  if(!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(rmV("email")))bad.email=1;
+  if(!rmDataTxt())bad.data=1;
+  return bad;
+}
+function rmValidate(){
+  const bad=rmChecks();
+  document.querySelectorAll("#view-reembolso .field-block[id^='rmf-']").forEach(el=>el.classList.toggle("invalid",!!bad[el.id.slice(4)]));
+  const ok=!Object.keys(bad).length;
+  if(!ok)compToast("Preencha os campos obrigatórios marcados em vermelho.");
+  return ok;
+}
+function rmData(){
+  return{protocolo:RM_PROTO,agente:rmV("agent"),orderNumber:rmV("order").replace(/[^\w-]/g,""),valor:rmValorTxt(),
+    email:rmV("email"),processador:rmV("proc"),dataSolicitada:rmDataTxt(),observacoes:rmV("note")};
+}
+function rmRender(){
+  const d=rmData();
+  $m("proto").textContent=RM_PROTO;
+  const rows=[["Order number",d.orderNumber],["Valor do refund",d.valor&&"US$ "+d.valor],["E-mail do cliente",d.email],["Processador",d.processador],["Data solicitada",d.dataSolicitada],["Agente",d.agente],["Observações",d.observacoes]];
+  $m("preview").innerHTML=rows.map(([k,v])=>`<div class="end-row"><div class="k">${k}</div><div class="v${v?"":" empty"}">${v?endEsc(v):"—"}</div></div>`).join("");
+}
+function rmCopyText(){
+  if(!rmValidate())return;
+  const d=rmData();
+  endCopy(`REEMBOLSO MANUAL\nPROTOCOLO: ${d.protocolo}\nOrder Number: ${d.orderNumber}\nValor do refund: US$ ${d.valor}\nCustomer email: ${d.email}\nProcessador: ${d.processador}\nData solicitada: ${d.dataSolicitada}\nAgente: ${d.agente}`+(d.observacoes?`\nOBS: ${d.observacoes}`:""),"Resumo copiado ✓");
+}
+
+function rmShowResult(kind,html){const r=$m("result");r.className="end-result show "+kind;r.innerHTML=html;}
+async function rmSend(confirmarRepetido){
+  if(rmSending||!rmValidate())return;
+  if(!RM_API_URL){rmShowResult("err","A planilha de reembolsos manuais ainda não foi conectada a este site. Use <b>Copiar resumo</b> e mande para o Gabriel ou o Victor.");return;}
+  rmSending=true;const btn=$m("send");btn.disabled=true;btn.textContent="Enviando…";
+  const ctrl=new AbortController(),timer=setTimeout(()=>ctrl.abort(),30000);
+  try{
+    const d=rmData();
+    const res=await fetch(RM_API_URL,{method:"POST",body:JSON.stringify(Object.assign({chave:RM_API_KEY,acao:"adicionar",confirmarRepetido:!!confirmarRepetido},d)),signal:ctrl.signal});
+    const j=await res.json();
+    if(j.repetido&&!j.ok){
+      const lista=(j.anteriores||[]).map(a=>`<li>${endEsc(a.recebido)} · US$ ${endEsc(a.valor)} · <b>${endEsc(a.status||"sem status")}</b>${a.agente?` · ${endEsc(a.agente)}`:""}</li>`).join("");
+      rmShowResult("alert",`<b>⚠ A order ${endEsc(d.orderNumber)} já tem pedido de reembolso manual:</b><ul style="margin:6px 0 6px 18px">${lista}</ul>Confira se não é o mesmo reembolso. Se for outro (por exemplo, outra compra do pedido), envie mesmo assim.<div class="comp-actions" style="margin-top:8px"><button class="comp-btn ghost" onclick="rmShowResult('ok','Nada foi enviado.')">Não enviar</button><button class="comp-btn primary" onclick="rmSend(true)">Enviar mesmo assim</button></div>`);
+      return;
+    }
+    if(!j.ok)throw new Error(j.erro||"Erro desconhecido");
+    rmShowResult(j.avisados===0?"alert":"ok",`<b>✓ Enviado — protocolo ${endEsc(j.protocolo)}</b>`+(j.jaExistia?"<br>Esse pedido já estava na planilha.":"")+(j.repetido?"<br>Registrado como pedido repetido da mesma order.":"")+(j.avisados===0?"<br>⚠ Ninguém foi avisado por e-mail: avise o Gabriel ou o Victor informando o protocolo.":""));
+    rmClear(true);
+  }catch(e){
+    console.error(e);
+    rmShowResult("err",`Não foi possível enviar (${endEsc(e.name==="AbortError"?"tempo esgotado":e.message)}). Seus dados continuam no formulário: tente de novo ou use <b>Copiar resumo</b>.`);
+  }finally{clearTimeout(timer);rmSending=false;btn.disabled=!RM_API_URL;btn.textContent="Enviar para a planilha";}
+}
+
+function rmClear(keepResult){
+  ["order","valor","email","proc","note"].forEach(k=>{$m(k).value=""});
+  $m("data").value=rmToday();
+  document.querySelectorAll("#view-reembolso .field-block.invalid").forEach(el=>el.classList.remove("invalid"));
+  if(!keepResult)$m("result").className="end-result";
+  rmGenProto();rmRender();
+}
+function rmRememberAgent(){try{localStorage.setItem("end_agent",rmV("agent"))}catch(e){}}
+(function rmInit(){
+  try{const a=localStorage.getItem("end_agent");if(a)$m("agent").value=a;}catch(e){}
+  $m("data").value=rmToday();
+  rmGenProto();rmRender();
+  $m("conn").classList.toggle("on",!!RM_API_URL);
+  $m("conn-txt").textContent=RM_API_URL?"Conectado à planilha de reembolsos manuais":"Planilha ainda não conectada — use Copiar resumo";
+  $m("send").disabled=!RM_API_URL;
 })();
 </script>
 </body>
