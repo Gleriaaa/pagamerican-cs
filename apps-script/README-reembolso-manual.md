@@ -7,13 +7,12 @@ Enquanto a processadora estiver com problema, os agentes **não fazem o refund n
 1. O agente atende o cliente como sempre e confirma que o reembolso será feito.
 2. No CS Tools, aba **Reembolso manual**, ele preenche:
    - order number;
-   - valor do refund (US$);
+   - valor do refund: em US$ (`235.20`) ou em percentual do pedido (`30%`); a planilha grava em colunas separadas;
    - e-mail do cliente;
    - processador;
    - data solicitada;
-   - prazo informado ao cliente, em dias úteis (vem com 5; o padrão fica em `RM_PRAZO_PADRAO` no `index.html`);
    - observações, se precisar.
-3. O pedido entra na planilha **Reembolsos manuais — PagAmerican (interno)** com o Status **Pendente** e a data **Prazo até**: a data solicitada mais os dias úteis informados (segunda a sexta; feriados não contam). O **dono da planilha** recebe um e-mail na hora.
+3. O pedido entra na planilha **Reembolsos manuais — PagAmerican (interno)** com o Status **Pendente** e a data **Prazo até**: a data solicitada mais o prazo padrão de 5 dias úteis (`RM_PRAZO_PADRAO` no `index.html`) (segunda a sexta; feriados não contam). O **dono da planilha** recebe um e-mail na hora.
 4. O Gabriel ou o Victor faz o refund e muda o Status para **Feito**, ou para **Recusado** com o motivo em Observações. As colunas **Feito por** e **Feito em** se preenchem sozinhas.
 
 ## Pedido repetido

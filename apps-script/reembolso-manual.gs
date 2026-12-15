@@ -38,7 +38,7 @@ const ABA = "Reembolsos";
 const AVISO_COPIA = [];
 
 /* Prazo do reembolso, em dias úteis (segunda a sexta) a partir da Data solicitada.
-   O agente informa o prazo no formulário; este valor vale para pedidos que vierem sem prazo. */
+   O site manda o prazo padrão dele (RM_PRAZO_PADRAO); este valor vale para pedidos que vierem sem prazo. */
 const PRAZO_PADRAO_DIAS = 5;
 const LEMBRETE_DIAS_MIN = 1;        /* lembrete lista pendentes há pelo menos N dias */
 const LEMBRETE_HORA = 9;            /* hora do lembrete, no fuso abaixo */
@@ -50,7 +50,7 @@ const ST_PENDENTE = "Pendente", ST_FEITO = "Feito", ST_RECUSADO = "Recusado";
 /* [chave, cabeçalho, largura] — a ordem aqui é a ordem das colunas na planilha */
 const RCOLS = [
   ["protocolo", "Protocolo", 140], ["recebido", "Recebido em", 130], ["agente", "Agente", 130],
-  ["order", "Order Number", 110], ["valor", "Valor do refund (US$)", 140], ["email", "E-mail do cliente", 230],
+  ["order", "Order Number", 110], ["valor", "Valor do refund (US$)", 140], ["pct", "Percentual do refund (%)", 150], ["email", "E-mail do cliente", 230],
   ["processador", "Processador", 120], ["dataSolicitada", "Data solicitada", 120],
   ["prazoDias", "Prazo (dias úteis)", 110], ["prazoAte", "Prazo até", 110], ["obsAgente", "Observações do agente", 260],
   ["anteriores", "Solicitações anteriores", 190],
@@ -97,6 +97,18 @@ function valorNum_(v) {
   return isFinite(n) ? n : NaN;
 }
 function dinheiro_(n) { return isFinite(n) ? "US$ " + n.toFixed(2) : "-"; }
+/* percentual do pedido: 0 < p <= 100, senão NaN */
+function pctNum_(v) {
+  const n = Number(String(v == null ? "" : v).replace("%", "").replace(",", ".").trim());
+  return n > 0 && n <= 100 ? n : NaN;
+}
+/* o reembolso pedido, como texto: "US$ 235.20" ou "30% do pedido" */
+function valorTxt_(valor, pct) {
+  const v = valorNum_(valor), p = pctNum_(pct);
+  if (v > 0) return dinheiro_(v);
+  if (p > 0) return p + "% do pedido";
+  return "-";
+}
 
 /* ---------- prazo ---------- */
 function lerDataBr_(txt) {
@@ -134,9 +146,9 @@ function doPost(e) {
     if (d.acao === "cobranca") { lock.waitLock(20000); return json_(registrarCobranca_(d)); }
     if (d.acao !== "adicionar") return json_({ ok: false, erro: "Ação desconhecida." });
 
-    const order = orderKey_(d.orderNumber), valor = valorNum_(d.valor);
+    const order = orderKey_(d.orderNumber), valor = valorNum_(d.valor), pct = pctNum_(d.percentual);
     if (!order) return json_({ ok: false, erro: "Informe o order number." });
-    if (!(valor > 0)) return json_({ ok: false, erro: "Informe um valor de refund maior que zero." });
+    if (!(valor > 0) && !(pct > 0)) return json_({ ok: false, erro: "Informe o valor do refund em US$ ou o percentual (de 1 a 100%)." });
     if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(String(d.email || "").trim())) return json_({ ok: false, erro: "Informe um e-mail válido." });
     if (!String(d.processador || "").trim()) return json_({ ok: false, erro: "Informe o processador." });
     if (!String(d.agente || "").trim()) return json_({ ok: false, erro: "Informe o agente." });
@@ -153,7 +165,7 @@ function doPost(e) {
         return json_({ ok: true, jaExistia: true, protocolo: d.protocolo });
       anteriores = vals.filter(r => orderKey_(g(r, "order")) === order).map(r => ({
         protocolo: g(r, "protocolo"), recebido: g(r, "recebido"), agente: g(r, "agente"),
-        valor: g(r, "valor"), status: g(r, "status")
+        valor: valorTxt_(g(r, "valor"), g(r, "pct")), status: g(r, "status")
       }));
     }
 
@@ -169,7 +181,7 @@ function doPost(e) {
     const texto = v => (v ? "'" + v : "");   /* apóstrofo = texto (order não vira número, data não vira outra data) */
     const protocolo = d.protocolo || "REM-" + Utilities.formatDate(new Date(), FUSO, "yyMMdd-HHmmss");
     put("protocolo", protocolo); put("recebido", texto(agora_())); put("agente", String(d.agente).trim());
-    put("order", texto(String(d.orderNumber).trim())); put("valor", valor);
+    put("order", texto(String(d.orderNumber).trim())); put("valor", valor > 0 ? valor : ""); put("pct", valor > 0 ? "" : pct);
     put("email", String(d.email).trim()); put("processador", String(d.processador).trim());
     put("dataSolicitada", texto(d.dataSolicitada)); put("obsAgente", d.observacoes || "");
     const prazo = prazoDias_(d.prazoDias), base = lerDataBr_(d.dataSolicitada) || hojeBr_();
@@ -178,12 +190,12 @@ function doPost(e) {
     put("anteriores", resumoAnt); put("status", ST_PENDENTE);
     sh.appendRow(row);
     const linha = sh.getLastRow();
-    if (m.idx.valor >= 0) sh.getRange(linha, m.idx.valor + 1).setNumberFormat("#,##0.00");
+    if (m.idx.valor >= 0 && valor > 0) sh.getRange(linha, m.idx.valor + 1).setNumberFormat("#,##0.00");
     sh.getRange(linha, m.idx.status + 1).setBackground(COR.pendente);
     if (m.idx.anteriores >= 0) sh.getRange(linha, m.idx.anteriores + 1).setBackground(anteriores.length ? COR.alerta : null);
 
     let avisados = 0;
-    try { avisados = avisarNovo_(sh, linha, d, valor, protocolo, resumoAnt); } catch (err) { console.error("Aviso por e-mail falhou: " + err); }
+    try { avisados = avisarNovo_(sh, linha, d, valorTxt_(valor, pct), protocolo, resumoAnt); } catch (err) { console.error("Aviso por e-mail falhou: " + err); }
     return json_({ ok: true, protocolo: protocolo, avisados: avisados, repetido: anteriores.length > 0 });
   } catch (err) {
     return json_({ ok: false, erro: String(err && err.message || err) });
@@ -207,7 +219,7 @@ function doGet(e) {
     const pedidos = vals.filter(r => orderKey_(g(r, "order")) === alvo).map(r => {
       const s = situacao_(g(r, "status"), g(r, "prazoAte"));
       return {
-        recebido: g(r, "recebido"), dataSolicitada: g(r, "dataSolicitada"), valor: g(r, "valor"),
+        recebido: g(r, "recebido"), dataSolicitada: g(r, "dataSolicitada"), valor: valorTxt_(g(r, "valor"), g(r, "pct")),
         processador: g(r, "processador"), agente: g(r, "agente"), status: g(r, "status"),
         prazoDias: g(r, "prazoDias"), prazoAte: g(r, "prazoAte"), feitoEm: g(r, "feitoEm"),
         cobrancas: Number(g(r, "cobrancas")) || 0, situacao: s.codigo, situacaoTexto: s.texto
@@ -246,8 +258,8 @@ function enviar_(para, assunto, texto, html) {
 
 function avisarNovo_(sh, linha, d, valor, protocolo, resumoAnt) {
   const link = link_(sh, linha);
-  const assunto = "Reembolso manual para fazer – Order " + d.orderNumber + " (" + dinheiro_(valor) + ")";
-  const linhas = [["Protocolo", protocolo], ["Order Number", d.orderNumber], ["Valor do refund", dinheiro_(valor)],
+  const assunto = "Reembolso manual para fazer – Order " + d.orderNumber + " (" + valor + ")";
+  const linhas = [["Protocolo", protocolo], ["Order Number", d.orderNumber], ["Valor do refund", valor],
     ["Processador", d.processador], ["Data solicitada", d.dataSolicitada],
     ["Prazo informado ao cliente", d.prazoDias + " dias úteis, até " + d.prazoAte], ["Agente", d.agente],
     ["Observações", d.observacoes], ["Solicitações anteriores", resumoAnt]];
@@ -284,7 +296,8 @@ function registrarCobranca_(d) {
   const abertos = [], resolvidos = [];
   linhas.forEach(l => {
     const info = {
-      linha: l.linha, protocolo: g(l.row, "protocolo"), recebido: g(l.row, "recebido"), valor: g(l.row, "valor"),
+      linha: l.linha, protocolo: g(l.row, "protocolo"), recebido: g(l.row, "recebido"),
+      valorUsd: valorNum_(g(l.row, "valor")), valor: valorTxt_(g(l.row, "valor"), g(l.row, "pct")),
       processador: g(l.row, "processador"), agente: g(l.row, "agente"), status: g(l.row, "status"),
       feitoPor: g(l.row, "feitoPor"), feitoEm: g(l.row, "feitoEm"), dias: diasDesde_(g(l.row, "recebido")),
       prazoAte: g(l.row, "prazoAte"), cobrancas: (Number(g(l.row, "cobrancas")) || 0)
@@ -314,16 +327,17 @@ function registrarCobranca_(d) {
 }
 
 function avisarCobranca_(sh, d, pendentes) {
-  const total = pendentes.reduce((s, r) => s + (valorNum_(r.valor) || 0), 0);
+  const total = pendentes.reduce((s, r) => s + (r.valorUsd > 0 ? r.valorUsd : 0), 0);
+  const emPct = pendentes.filter(r => !(r.valorUsd > 0)).length;
   const vezes = Math.max.apply(null, pendentes.map(r => r.cobrancas));
   const noPrazo = pendentes.every(r => r.situacao && r.situacao.codigo === "dentro");
   const assunto = "URGENTE: cliente cobrando reembolso – Order " + d.orderNumber + " (" + (noPrazo ? "ainda no prazo, agente pediu alerta" : "prazo expirou") +
     (vezes > 1 ? ", " + vezes + "ª cobrança" : "") + ")";
   const cab = [["Order Number", d.orderNumber], ["Agente que registrou a cobrança", d.agente],
-    ["Ticket", d.ticket], ["Observações do agente", d.observacoes], ["Valor pendente", dinheiro_(total)]];
+    ["Ticket", d.ticket], ["Observações do agente", d.observacoes], ["Valor pendente", [total > 0 ? dinheiro_(total) : "", emPct ? emPct + " pedido" + (emPct > 1 ? "s" : "") + " em %" : ""].filter(Boolean).join(" + ")]];
   const texto = "Olá!\n\nO cliente voltou dizendo que o prazo informado pelo agente para o reembolso já expirou.\n\n" +
     cab.map(l => l[0] + ": " + (l[1] || "-")).join("\n") + "\n\nPedidos pendentes desta order:\n" +
-    pendentes.map(r => "- " + r.protocolo + " | US$ " + r.valor + " | " + r.processador + " | pedido em " + r.recebido +
+    pendentes.map(r => "- " + r.protocolo + " | " + r.valor + " | " + r.processador + " | pedido em " + r.recebido +
       (r.dias != null ? " (" + r.dias + " dia" + (r.dias === 1 ? "" : "s") + ")" : "") + " | " + r.situacao.texto + " | cobrou " + r.cobrancas + "x\n  " + link_(sh, r.linha)).join("\n") +
     "\n\nDepois de fazer o refund, mude o Status para Feito.";
   const html = "<p>Olá!</p><p><b style='color:#b42318'>O cliente voltou dizendo que o prazo informado pelo agente para o reembolso já expirou.</b></p>" +
@@ -355,20 +369,20 @@ function lembreteDiario() {
   const vals = sh.getRange(2, 1, last - 1, m.ncols).getDisplayValues();
   const g = (row, k) => (m.idx[k] >= 0 ? row[m.idx[k]] : "");
   const pend = vals.map((row, i) => ({
-    linha: i + 2, order: g(row, "order"), valor: g(row, "valor"), processador: g(row, "processador"),
+    linha: i + 2, order: g(row, "order"), valorUsd: valorNum_(g(row, "valor")), valor: valorTxt_(g(row, "valor"), g(row, "pct")), processador: g(row, "processador"),
     recebido: g(row, "recebido"), agente: g(row, "agente"), dias: diasDesde_(g(row, "recebido")), status: g(row, "status"),
     cobrou: Number(g(row, "cobrancas")) || 0
   })).filter(r => r.order && norm_(r.status) === norm_(ST_PENDENTE) && (r.cobrou > 0 || r.dias == null || r.dias >= LEMBRETE_DIAS_MIN))
     .sort((a, b) => (b.cobrou - a.cobrou) || ((b.dias || 0) - (a.dias || 0)));   /* quem o cliente já cobrou vem primeiro */
   if (!pend.length) return;
 
-  const total = pend.reduce((s, r) => s + (valorNum_(r.valor) || 0), 0);
+  const total = pend.reduce((s, r) => s + (r.valorUsd > 0 ? r.valorUsd : 0), 0);
   const MAX = 50, lista = pend.slice(0, MAX), resto = pend.length - lista.length;
   const link = link_(sh);
   const assunto = "Lembrete: " + pend.length + " reembolso" + (pend.length > 1 ? "s" : "") + (pend.length > 1 ? " manuais" : " manual") +
-    " pendente" + (pend.length > 1 ? "s" : "") + " (" + dinheiro_(total) + ")";
+    " pendente" + (pend.length > 1 ? "s" : "") + (total > 0 ? " (" + dinheiro_(total) + ")" : "");
   const texto = "Olá!\n\nEstes reembolsos manuais ainda estão pendentes:\n\n" +
-    lista.map(r => "- Order " + r.order + " | US$ " + r.valor + " | " + r.processador + " | pedido em " + r.recebido +
+    lista.map(r => "- Order " + r.order + " | " + r.valor + " | " + r.processador + " | pedido em " + r.recebido +
       (r.dias != null ? " (" + r.dias + " dia" + (r.dias === 1 ? "" : "s") + ")" : "") + " | " + r.agente +
       (r.cobrou ? " | CLIENTE COBROU " + r.cobrou + "x" : "")).join("\n") +
     (resto > 0 ? "\n...e mais " + resto + "." : "") + "\n\nPlanilha: " + link;
@@ -378,7 +392,7 @@ function lembreteDiario() {
       (r.cobrou ? " <span style='color:#b42318;font-weight:700'>cobrou " + r.cobrou + "x</span>" : "") + "</td><td align='right'>" + esc_(r.valor) + "</td><td>" + esc_(r.processador) +
       "</td><td>" + esc_(r.recebido) + (r.dias != null ? " <span style='color:#b54708'>(" + r.dias + " d)</span>" : "") + "</td><td>" + esc_(r.agente) + "</td></tr>").join("") +
     "</table>" + (resto > 0 ? "<p>...e mais " + resto + " na planilha.</p>" : "") +
-    "<p>Total pendente: <b>" + dinheiro_(total) + "</b>. <a href='" + link + "'>Abrir a planilha</a></p>";
+    "<p>Total pendente: <b>" + dinheiro_(total) + "</b>" + (pend.some(r => !(r.valorUsd > 0)) ? " (sem contar os pedidos em %)" : "") + ". <a href='" + link + "'>Abrir a planilha</a></p>";
   enviar_(dono_(sh), assunto, texto, html);
 }
 
