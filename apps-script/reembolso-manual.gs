@@ -8,6 +8,10 @@
         "Pendente" e avisa por e-mail quem tem acesso à planilha.
         Se a order já tiver solicitação, NÃO grava e devolve as
         anteriores; o site só grava se o agente confirmar.
+   - POST {chave, acao:"cobranca", orderNumber, agente, ...} → o cliente
+        voltou dizendo que o prazo expirou: marca as linhas pendentes da
+        order em vermelho (Cliente cobrou / Última cobrança) e manda um
+        alerta URGENTE. Se já foi Feito, não alerta e devolve a data.
    - aoEditar → quando o Status vira Feito ou Recusado, preenche
         "Feito por" e "Feito em".
    - lembreteDiario() → todo dia, e-mail com os pendentes há
@@ -39,9 +43,10 @@ const RCOLS = [
   ["order", "Order Number", 110], ["valor", "Valor do refund (US$)", 140], ["email", "E-mail do cliente", 230],
   ["processador", "Processador", 120], ["dataSolicitada", "Data solicitada", 120], ["obsAgente", "Observações do agente", 260],
   ["anteriores", "Solicitações anteriores", 190],
-  ["status", "Status", 110], ["feitoPor", "Feito por", 200], ["feitoEm", "Feito em", 130], ["obs", "Observações", 260]
+  ["status", "Status", 110], ["feitoPor", "Feito por", 200], ["feitoEm", "Feito em", 130], ["obs", "Observações", 260],
+  ["cobrancas", "Cliente cobrou", 110], ["ultimaCobranca", "Última cobrança", 230]
 ];
-const COR = { pendente: "#fef7e0", feito: "#e6f4ea", recusado: "#fce8e6", alerta: "#fff4e5" };
+const COR = { pendente: "#fef7e0", feito: "#e6f4ea", recusado: "#fce8e6", alerta: "#fff4e5", cobranca: "#f9bebe" };
 
 /* ---------- utilitários ---------- */
 function norm_(s) {
@@ -88,6 +93,7 @@ function doPost(e) {
   try {
     const d = JSON.parse((e && e.postData && e.postData.contents) || "{}");
     if (d.chave !== CHAVE) return json_({ ok: false, erro: "Chave inválida." });
+    if (d.acao === "cobranca") { lock.waitLock(20000); return json_(registrarCobranca_(d)); }
     if (d.acao !== "adicionar") return json_({ ok: false, erro: "Ação desconhecida." });
 
     const order = orderKey_(d.orderNumber), valor = valorNum_(d.valor);
@@ -185,6 +191,73 @@ function avisarNovo_(sh, linha, d, valor, protocolo, resumoAnt) {
   return enviar_(destinatarios_(sh), assunto, texto, html);
 }
 
+/* ---------- cliente cobrou: o prazo dado pelo agente expirou ---------- */
+/* Marca as linhas da order na planilha e, se alguma ainda estiver Pendente, manda o alerta.
+   Se tudo já foi Feito ou Recusado, não alerta: devolve a data e quem fez, para o agente responder ao cliente.
+   Quem chama segura o lock. */
+function registrarCobranca_(d) {
+  const order = orderKey_(d.orderNumber);
+  if (!order) return { ok: false, erro: "Informe o order number." };
+  if (!String(d.agente || "").trim()) return { ok: false, erro: "Informe o agente." };
+  const sh = aba_(), m = mapa_(sh), last = sh.getLastRow();
+  if (m.idx.cobrancas < 0 || m.idx.ultimaCobranca < 0)
+    return { ok: false, erro: "A planilha ainda não tem as colunas de cobrança: rode a função configurar no editor do script." };
+  const vals = last > 1 ? sh.getRange(2, 1, last - 1, m.ncols).getDisplayValues() : [];
+  const g = (row, k) => (m.idx[k] >= 0 ? row[m.idx[k]] : "");
+  const linhas = [];
+  vals.forEach((row, i) => { if (orderKey_(g(row, "order")) === order) linhas.push({ linha: i + 2, row: row }); });
+  if (!linhas.length) return { ok: false, naoEncontrado: true };
+
+  const quando = agora_() + " · " + String(d.agente).trim() + (d.ticket ? " · ticket " + String(d.ticket).replace(/^#/, "") : "");
+  const pendentes = [], resolvidos = [];
+  linhas.forEach(l => {
+    const info = {
+      linha: l.linha, protocolo: g(l.row, "protocolo"), recebido: g(l.row, "recebido"), valor: g(l.row, "valor"),
+      processador: g(l.row, "processador"), agente: g(l.row, "agente"), status: g(l.row, "status"),
+      feitoPor: g(l.row, "feitoPor"), feitoEm: g(l.row, "feitoEm"), dias: diasDesde_(g(l.row, "recebido")),
+      cobrancas: (Number(g(l.row, "cobrancas")) || 0)
+    };
+    if (norm_(info.status) === norm_(ST_PENDENTE) || !info.status) {
+      info.cobrancas += 1;
+      sh.getRange(l.linha, m.idx.cobrancas + 1).setValue(info.cobrancas).setBackground(COR.cobranca);
+      sh.getRange(l.linha, m.idx.ultimaCobranca + 1).setValue("'" + quando).setBackground(COR.cobranca);
+      pendentes.push(info);
+    } else resolvidos.push(info);
+  });
+
+  let avisados = 0;
+  if (pendentes.length) {
+    try { avisados = avisarCobranca_(sh, d, pendentes); } catch (err) { console.error("Alerta de cobrança falhou: " + err); }
+  }
+  const limpa = x => ({ recebido: x.recebido, valor: x.valor, status: x.status, feitoEm: x.feitoEm, cobrancas: x.cobrancas, dias: x.dias });
+  return { ok: true, pendentes: pendentes.map(limpa), resolvidos: resolvidos.map(limpa), avisados: avisados };
+}
+
+function avisarCobranca_(sh, d, pendentes) {
+  const total = pendentes.reduce((s, r) => s + (valorNum_(r.valor) || 0), 0);
+  const vezes = Math.max.apply(null, pendentes.map(r => r.cobrancas));
+  const assunto = "URGENTE: cliente cobrando reembolso – Order " + d.orderNumber + " (prazo expirou" + (vezes > 1 ? ", " + vezes + "ª cobrança" : "") + ")";
+  const cab = [["Order Number", d.orderNumber], ["Agente que registrou a cobrança", d.agente],
+    ["Ticket", d.ticket], ["Observações do agente", d.observacoes], ["Valor pendente", dinheiro_(total)]];
+  const texto = "Olá!\n\nO cliente voltou dizendo que o prazo informado pelo agente para o reembolso já expirou.\n\n" +
+    cab.map(l => l[0] + ": " + (l[1] || "-")).join("\n") + "\n\nPedidos pendentes desta order:\n" +
+    pendentes.map(r => "- " + r.protocolo + " | US$ " + r.valor + " | " + r.processador + " | pedido em " + r.recebido +
+      (r.dias != null ? " (" + r.dias + " dia" + (r.dias === 1 ? "" : "s") + ")" : "") + " | cobrou " + r.cobrancas + "x\n  " + link_(sh, r.linha)).join("\n") +
+    "\n\nDepois de fazer o refund, mude o Status para Feito.";
+  const html = "<p>Olá!</p><p><b style='color:#b42318'>O cliente voltou dizendo que o prazo informado pelo agente para o reembolso já expirou.</b></p>" +
+    "<table cellpadding='4' style='border-collapse:collapse'>" +
+    cab.map(l => "<tr><td style='color:#666'>" + l[0] + "</td><td><b>" + esc_(l[1] || "-") + "</b></td></tr>").join("") + "</table>" +
+    "<p>Pedidos pendentes desta order:</p><table cellpadding='5' style='border-collapse:collapse;font-size:13px'>" +
+    "<tr style='background:#f2f4f7'><th align='left'>Protocolo</th><th align='right'>Valor (US$)</th><th align='left'>Processador</th><th align='left'>Pedido em</th><th align='left'>Cobrou</th></tr>" +
+    pendentes.map(r => "<tr style='border-top:1px solid #e4e7ec'><td><a href='" + link_(sh, r.linha) + "'><b>" + esc_(r.protocolo) + "</b></a></td><td align='right'>" + esc_(r.valor) +
+      "</td><td>" + esc_(r.processador) + "</td><td>" + esc_(r.recebido) + (r.dias != null ? " <span style='color:#b54708'>(" + r.dias + " d)</span>" : "") +
+      "</td><td><b style='color:#b42318'>" + r.cobrancas + "x</b></td></tr>").join("") +
+    "</table><p>Depois de fazer o refund, mude o <b>Status</b> para <b>Feito</b>.</p>";
+  if (!destinatarios_(sh).length) { console.warn("Ninguém recebe o alerta: compartilhe a planilha como Editor."); return 0; }
+  MailApp.sendEmail(destinatarios_(sh).join(","), assunto, texto, { htmlBody: html, name: REMETENTE });
+  return destinatarios_(sh).length;
+}
+
 /* "15/12/2026 10:30" → dias desde então */
 function diasDesde_(txt) {
   const m = String(txt || "").match(/^(\d{1,2})\/(\d{1,2})\/(\d{4})/);
@@ -201,9 +274,10 @@ function lembreteDiario() {
   const g = (row, k) => (m.idx[k] >= 0 ? row[m.idx[k]] : "");
   const pend = vals.map((row, i) => ({
     linha: i + 2, order: g(row, "order"), valor: g(row, "valor"), processador: g(row, "processador"),
-    recebido: g(row, "recebido"), agente: g(row, "agente"), dias: diasDesde_(g(row, "recebido")), status: g(row, "status")
-  })).filter(r => r.order && norm_(r.status) === norm_(ST_PENDENTE) && (r.dias == null || r.dias >= LEMBRETE_DIAS_MIN))
-    .sort((a, b) => (b.dias || 0) - (a.dias || 0));
+    recebido: g(row, "recebido"), agente: g(row, "agente"), dias: diasDesde_(g(row, "recebido")), status: g(row, "status"),
+    cobrou: Number(g(row, "cobrancas")) || 0
+  })).filter(r => r.order && norm_(r.status) === norm_(ST_PENDENTE) && (r.cobrou > 0 || r.dias == null || r.dias >= LEMBRETE_DIAS_MIN))
+    .sort((a, b) => (b.cobrou - a.cobrou) || ((b.dias || 0) - (a.dias || 0)));   /* quem o cliente já cobrou vem primeiro */
   if (!pend.length) return;
 
   const total = pend.reduce((s, r) => s + (valorNum_(r.valor) || 0), 0);
@@ -213,11 +287,13 @@ function lembreteDiario() {
     " pendente" + (pend.length > 1 ? "s" : "") + " (" + dinheiro_(total) + ")";
   const texto = "Olá!\n\nEstes reembolsos manuais ainda estão pendentes:\n\n" +
     lista.map(r => "- Order " + r.order + " | US$ " + r.valor + " | " + r.processador + " | pedido em " + r.recebido +
-      (r.dias != null ? " (" + r.dias + " dia" + (r.dias === 1 ? "" : "s") + ")" : "") + " | " + r.agente).join("\n") +
+      (r.dias != null ? " (" + r.dias + " dia" + (r.dias === 1 ? "" : "s") + ")" : "") + " | " + r.agente +
+      (r.cobrou ? " | CLIENTE COBROU " + r.cobrou + "x" : "")).join("\n") +
     (resto > 0 ? "\n...e mais " + resto + "." : "") + "\n\nPlanilha: " + link;
   const html = "<p>Olá!</p><p>Estes reembolsos manuais ainda estão <b>pendentes</b>:</p>" +
     "<table cellpadding='5' style='border-collapse:collapse;font-size:13px'><tr style='background:#f2f4f7'><th align='left'>Order</th><th align='right'>Valor (US$)</th><th align='left'>Processador</th><th align='left'>Pedido em</th><th align='left'>Agente</th></tr>" +
-    lista.map(r => "<tr style='border-top:1px solid #e4e7ec'><td><a href='" + link_(sh, r.linha) + "'><b>" + esc_(r.order) + "</b></a></td><td align='right'>" + esc_(r.valor) + "</td><td>" + esc_(r.processador) +
+    lista.map(r => "<tr style='border-top:1px solid #e4e7ec" + (r.cobrou ? ";background:#fde8e8" : "") + "'><td><a href='" + link_(sh, r.linha) + "'><b>" + esc_(r.order) + "</b></a>" +
+      (r.cobrou ? " <span style='color:#b42318;font-weight:700'>cobrou " + r.cobrou + "x</span>" : "") + "</td><td align='right'>" + esc_(r.valor) + "</td><td>" + esc_(r.processador) +
       "</td><td>" + esc_(r.recebido) + (r.dias != null ? " <span style='color:#b54708'>(" + r.dias + " d)</span>" : "") + "</td><td>" + esc_(r.agente) + "</td></tr>").join("") +
     "</table>" + (resto > 0 ? "<p>...e mais " + resto + " na planilha.</p>" : "") +
     "<p>Total pendente: <b>" + dinheiro_(total) + "</b>. <a href='" + link + "'>Abrir a planilha</a></p>";
@@ -268,6 +344,14 @@ function configurar() {
     sh.setFrozenRows(1);
     sh.setRowHeight(1, 36);
     RCOLS.forEach((c, i) => sh.setColumnWidth(i + 1, c[2]));
+  } else {
+    /* planilha que já existe: acrescenta no fim as colunas novas que ainda não estão lá */
+    const heads = sh.getRange(1, 1, 1, sh.getLastColumn()).getDisplayValues()[0].map(norm_);
+    RCOLS.filter(c => heads.indexOf(norm_(c[1])) < 0).forEach(c => {
+      const col = sh.getLastColumn() + 1;
+      sh.getRange(1, col).setValue(c[1]).setFontWeight("bold").setBackground("#1f3a5f").setFontColor("#ffffff").setWrap(true).setVerticalAlignment("middle");
+      sh.setColumnWidth(col, c[2]);
+    });
   }
   const m = mapa_(sh);
   const regra = SpreadsheetApp.newDataValidation().requireValueInList([ST_PENDENTE, ST_FEITO, ST_RECUSADO], true).setAllowInvalid(false).build();
