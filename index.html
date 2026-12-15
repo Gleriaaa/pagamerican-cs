@@ -890,7 +890,7 @@ textarea{resize:vertical;font-family:inherit}
         <div class="req-note">Obrigatório.</div>
       </div>
       <div class="fgrp field-block req" id="rmf-valor">
-        <label for="rm-valor">Valor do refund <span class="hint">(US$ ou %)</span></label>
+        <label for="rm-valor">Valor <span class="hint">(US$ ou %)</span></label>
         <input type="text" id="rm-valor" placeholder="Ex: 235.20 ou 30%" oninput="rmRender()">
         <div class="req-note">Informe o valor em US$ ou um % de 1 a 100.</div>
       </div>
@@ -2319,13 +2319,13 @@ function rmData(){
 function rmRender(){
   const d=rmData();
   $m("proto").textContent=RM_PROTO;
-  const rows=[["Order number",d.orderNumber],["Valor do refund",rmValorLabel()],["E-mail do cliente",d.email],["Processador",d.processador],["Data solicitada",d.dataSolicitada],["Prazo",rmPrazoAte()&&`até ${rmPrazoAte()} (${d.prazoDias} dias úteis)`],["Agente",d.agente],["Observações",d.observacoes]];
+  const rows=[["Order number",d.orderNumber],["Valor do refund",rmValorLabel()],["E-mail do cliente",d.email],["Processador",d.processador],["Data solicitada",d.dataSolicitada],["Agente",d.agente],["Observações",d.observacoes]];
   $m("preview").innerHTML=rows.map(([k,v])=>`<div class="end-row"><div class="k">${k}</div><div class="v${v?"":" empty"}">${v?endEsc(v):"—"}</div></div>`).join("");
 }
 function rmCopyText(){
   if(!rmValidate())return;
   const d=rmData();
-  endCopy(`REEMBOLSO MANUAL\nPROTOCOLO: ${d.protocolo}\nOrder Number: ${d.orderNumber}\nValor do refund: ${rmValorLabel()}\nCustomer email: ${d.email}\nProcessador: ${d.processador}\nData solicitada: ${d.dataSolicitada}\nPrazo: até ${rmPrazoAte()}\nAgente: ${d.agente}`+(d.observacoes?`\nOBS: ${d.observacoes}`:""),"Resumo copiado ✓");
+  endCopy(`REEMBOLSO MANUAL\nPROTOCOLO: ${d.protocolo}\nOrder Number: ${d.orderNumber}\nValor do refund: ${rmValorLabel()}\nCustomer email: ${d.email}\nProcessador: ${d.processador}\nData solicitada: ${d.dataSolicitada}\nAgente: ${d.agente}`+(d.observacoes?`\nOBS: ${d.observacoes}`:""),"Resumo copiado ✓");
 }
 
 function rmShowResult(kind,html){const r=$m("result");r.className="end-result show "+kind;r.innerHTML=html;}
